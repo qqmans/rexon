@@ -27,7 +27,7 @@ Built by a player, for the community.
 
 ## Download
 
-Get the latest version from [GitHub Releases](https://github.com/qqmans/rexon/releases)
+Get the latest version from [GitHub Releases](https://github.com/qqmans/rexon/releases) or [Nexus](https://www.nexusmods.com/readyornot/mods/9435?tab=description)
 
 1. Unzip the archive to any folder.
 2. Run `Rexon.exe`.
