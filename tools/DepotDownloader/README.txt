@@ -1,9 +1,10 @@
-Положите сюда сборку DepotDownloader (release от SteamRE/DepotDownloader).
+Place the DepotDownloader release build here (from SteamRE/DepotDownloader).
 
-Обязательный файл:
+Required file:
   DepotDownloader.exe
 
-Рядом обычно лежат DLL и зависимости из того же zip — скопируйте всю папку целиком.
+The release archive usually includes DLLs and other dependencies.
+Make sure to copy the entire folder, not just the executable.
 
-Путь от корня проекта:
+Path relative to the project root:
   tools\DepotDownloader\DepotDownloader.exe
