@@ -27,8 +27,10 @@ Built by a player, for the community.
 
 ## Download
 
+Get the latest version from [GitHub Releases](https://github.com/qqmans/rexon/releases)
+
 1. Unzip the archive to any folder.
-3. Run `Rexon.exe`.
+2. Run `Rexon.exe`.
 
 Windows may show a SmartScreen warning because the app is not signed. Click **More info → Run anyway**.
 
@@ -84,7 +86,7 @@ If you encounter a bug, need help or have an idea for a new feature, visit the D
 
 ## Credits
 
-- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) (GPL-2.0, not included in this repository)
+- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) (GPL-2.0, bundled in release archives, not in the repository)
 - [PySide6](https://doc.qt.io/qtforpython/)
 
 ## Disclaimer
