@@ -1,0 +1,1416 @@
+from __future__ import annotations
+
+import sqlite3
+import time
+from enum import Enum, auto
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, Qt, QSize, QThread, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSizePolicy,
+    QStackedWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.config_backup import MAX_BACKUPS, create_backup, prune_backups, restore_backup
+from core.depot_prompts import line_indicates_steam_auth_wait
+from core.i18n import set_locale, tr
+from core.downloader import DepotDownloaderService, DownloadState, DownloadTransferStats
+from core.game_detect import (
+    LaunchTarget,
+    build_launch_targets,
+    resolve_paks_dir,
+    resolve_version_mod_paths,
+    summarize_game_presence,
+)
+from core.game_process import is_ready_or_not_running
+from core.installs import (
+    format_speed,
+    disk_free_bytes,
+    disk_usage_summary,
+    format_bytes,
+    version_directory,
+)
+from core.launch_flow import LaunchFlowResult
+from core.mod_paks import VersionModPaths, open_in_file_manager
+from core.profiles import STEAM_VERSION_KEY, Profile
+from core.render_api import DEFAULT_RENDER_API
+from core.settings import LOW_FREE_SPACE_BYTES, AppSettings
+from core.ui_state import (
+    DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH,
+    WindowGeometry,
+    fit_window_geometry,
+)
+from core.steam_license import SteamInstallInfo, detect_steam_game
+from core.versions import GameVersion, load_versions, versions_file_path
+from ui.config_restore_dialog import ConfigRestoreDialog
+from core.install_paths import install_root_volume_available, suggested_install_root
+from ui.dialogs import CredentialsDialog, InstallRootDialog, SteamGuardDialog
+from ui.mods_tab import ModsTabWidget
+from ui.news_tab import NewsTabWidget
+from ui.pages.backups_page import BackupsPage
+from ui.pages.mods_page import ModsPage
+from ui.pages.news_page import NewsPage
+from ui.pages.profiles_page import ProfilesPage
+from ui.pages.settings_page import SettingsPage
+from ui.pages.versions_page import VersionsPage
+from ui.profile_dialog import ProfileDialog
+from ui.branding import logo_mark_path
+from ui.theme import COLOR_PANEL, icon_path
+from ui.workers.fs_workers import DeleteVersionWorker, DirectorySizeService
+from ui.workers.launch_worker import LaunchFlowWorker
+
+
+_SIDEBAR_WIDTH = 200
+_SIDEBAR_ITEM_HEIGHT = 44
+_SIDEBAR_ICON_SIZE = 22
+
+
+class _DownloadBottomWait(Enum):
+    NONE = auto()
+    STEAM_APP = auto()
+    MANIFEST = auto()
+
+
+class MainWindow(QMainWindow):
+    def __init__(
+        self,
+        project_root: Path,
+        parent: QWidget | None = None,
+        *,
+        settings: AppSettings | None = None,
+        app: QApplication | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._project_root = project_root
+        self._app = app
+        self._settings = settings or AppSettings()
+        self._applying_profile = False
+        self._versions: list[GameVersion] = []
+        self._pending_password: str | None = None
+        self._steam_install = SteamInstallInfo(message=tr("main.game_detecting"))
+        self._downloading_root: Path | None = None
+        self._delete_thread: QThread | None = None
+        self._delete_worker: DeleteVersionWorker | None = None
+        self._pending_delete_root: Path | None = None
+        self._launch_thread: QThread | None = None
+        self._launch_worker: LaunchFlowWorker | None = None
+        self._play_launching = False
+        self._restoring_ui = False
+        self._download_bottom_wait = _DownloadBottomWait.NONE
+        self._download_wait_since: float | None = None
+        self._download_integrated_ui = True
+
+        self._size_service = DirectorySizeService()
+        self._size_service.size_ready.connect(self._on_dir_size_ready)
+
+        self.setWindowTitle(tr("app.title"))
+        self.setMinimumSize(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+        self.resize(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+
+        central = QWidget()
+        central.setObjectName("AppRoot")
+        central.setAutoFillBackground(False)
+        self.setCentralWidget(central)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.sidebar = QListWidget()
+        self.sidebar.setObjectName("Sidebar")
+        self.sidebar.setFrameShape(QFrame.Shape.NoFrame)
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar.setUniformItemSizes(True)
+        self.sidebar.setSpacing(0)
+        self.sidebar.setIconSize(QSize(_SIDEBAR_ICON_SIZE, _SIDEBAR_ICON_SIZE))
+        viewport = self.sidebar.viewport()
+        panel = QPalette(viewport.palette())
+        panel.setColor(QPalette.ColorRole.Window, QColor(COLOR_PANEL))
+        viewport.setPalette(panel)
+        viewport.setAutoFillBackground(True)
+        self.sidebar.setFixedWidth(_SIDEBAR_WIDTH)
+        self._nav_items = [
+            ("versions", "nav.versions"),
+            ("mods", "nav.mods"),
+            ("profiles", "nav.profiles"),
+            ("news", "nav.news"),
+            ("backups", "nav.backups"),
+        ]
+        for key, label_key in self._nav_items:
+            item = QListWidgetItem(QIcon(str(icon_path(key))), tr(label_key))
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            self.sidebar.addItem(item)
+        self._settings_nav_item = QListWidgetItem(
+            QIcon(str(icon_path("settings"))),
+            tr("nav.settings"),
+        )
+        self._settings_nav_item.setData(Qt.ItemDataRole.UserRole, "settings")
+        self.sidebar.addItem(self._settings_nav_item)
+        self._sync_sidebar_layout()
+        self.sidebar.currentRowChanged.connect(self._on_nav_changed)
+        root.addWidget(self.sidebar)
+
+        main_col = QVBoxLayout()
+        main_col.setContentsMargins(0, 0, 0, 0)
+        main_col.setSpacing(0)
+
+        top_bar = QWidget()
+        top_bar.setObjectName("TopStatusBar")
+        top_layout = QHBoxLayout(top_bar)
+        top_layout.setContentsMargins(16, 8, 16, 8)
+        self.brand_logo = QLabel()
+        self.brand_logo.setObjectName("TopBarLogo")
+        self.brand_logo.setFixedSize(32, 32)
+        self.brand_logo.setScaledContents(True)
+        mark = logo_mark_path()
+        if mark is not None:
+            pix = QPixmap(str(mark))
+            if not pix.isNull():
+                self.brand_logo.setPixmap(
+                    pix.scaled(
+                        32,
+                        32,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+        top_layout.addWidget(self.brand_logo)
+        self.license_status = QLabel()
+        self.license_status.setWordWrap(True)
+        self.recheck_license_button = QPushButton()
+        self.recheck_license_button.clicked.connect(self._refresh_game_detection)
+        top_layout.addWidget(self.license_status, stretch=1)
+        top_layout.addWidget(self.recheck_license_button)
+
+        self.disk_status = QLabel()
+        self.disk_status.setObjectName("StatusMuted")
+        top_layout.addWidget(self.disk_status)
+
+        self.profile_status = QLabel()
+        top_layout.addWidget(self.profile_status)
+        main_col.addWidget(top_bar)
+
+        self.stack = QStackedWidget()
+        self.versions_page = VersionsPage()
+        self.mods_tab = ModsTabWidget(
+            selected_target=self._selected_target,
+            active_profile=self._active_profile,
+            resolve_mod_paths=resolve_version_mod_paths,
+            target_version_name=self._target_version_name,
+            save_profile_mods=self._save_profile_enabled_mods,
+        )
+        self.mods_page = ModsPage(self.mods_tab)
+        self.profiles_page = ProfilesPage()
+        self.news_page = NewsPage(NewsTabWidget())
+        self.backups_page = BackupsPage()
+        self.settings_page = SettingsPage(self._settings, self._project_root)
+
+        self.stack.addWidget(self.versions_page)
+        self.stack.addWidget(self.mods_page)
+        self.stack.addWidget(self.profiles_page)
+        self.stack.addWidget(self.news_page)
+        self.stack.addWidget(self.backups_page)
+        self.stack.addWidget(self.settings_page)
+        main_col.addWidget(self.stack, stretch=1)
+
+        log_wrap = QWidget()
+        log_layout = QVBoxLayout(log_wrap)
+        log_layout.setContentsMargins(16, 0, 16, 0)
+        self.log_panel = QTextEdit()
+        self.log_panel.setObjectName("LogPanel")
+        self.log_panel.setReadOnly(True)
+        self.log_panel.hide()
+        log_layout.addWidget(self.log_panel)
+        main_col.addWidget(log_wrap)
+
+        bottom = QWidget()
+        bottom.setObjectName("BottomBar")
+        bottom_layout = QHBoxLayout(bottom)
+        bottom_layout.setContentsMargins(16, 8, 16, 8)
+
+        self.lbl_version_combo = QLabel()
+        bottom_layout.addWidget(self.lbl_version_combo)
+        self.version_combo = QComboBox()
+        self.version_combo.setMinimumWidth(220)
+        self.version_combo.currentIndexChanged.connect(self._on_version_combo_changed)
+        bottom_layout.addWidget(self.version_combo)
+
+        self.lbl_render_combo = QLabel()
+        bottom_layout.addWidget(self.lbl_render_combo)
+        self.render_api_combo = QComboBox()
+        self.render_api_combo.addItem("", "dx12")
+        self.render_api_combo.addItem("", "dx11")
+        index = self.render_api_combo.findData(self._settings.render_api())
+        if index >= 0:
+            self.render_api_combo.setCurrentIndex(index)
+        self.render_api_combo.currentIndexChanged.connect(self._on_render_api_changed)
+        bottom_layout.addWidget(self.render_api_combo)
+
+        self.download_status_label = QLabel()
+        self.download_status_label.setObjectName("StatusMuted")
+        self.download_status_label.setMinimumWidth(280)
+        self.download_status_label.hide()
+        bottom_layout.addWidget(self.download_status_label)
+
+        self._download_wait_timer = QTimer(self)
+        self._download_wait_timer.setInterval(1000)
+        self._download_wait_timer.timeout.connect(self._tick_download_wait_label)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setFixedWidth(160)
+        bottom_layout.addWidget(self.progress)
+
+        self.download_speed_label = QLabel()
+        self.download_speed_label.setObjectName("StatusMuted")
+        self.download_speed_label.setFixedWidth(100)
+        self.download_speed_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        bottom_layout.addWidget(self.download_speed_label)
+
+        self.cancel_button = QPushButton()
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self._on_cancel_clicked)
+        bottom_layout.addWidget(self.cancel_button)
+
+        self.log_toggle = QPushButton()
+        self.log_toggle.setCheckable(True)
+        self.log_toggle.toggled.connect(self._on_log_toggled)
+        bottom_layout.addWidget(self.log_toggle)
+
+        bottom_layout.addStretch()
+
+        self.play_button = QPushButton()
+        self.play_button.setObjectName("PlayButton")
+        self.play_button.clicked.connect(self._on_launch_clicked)
+        self.play_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
+        bottom_layout.addWidget(self.play_button)
+        main_col.addWidget(bottom)
+
+        root.addLayout(main_col, stretch=1)
+
+        self.downloader = DepotDownloaderService(project_root, self)
+        self.downloader.log_line.connect(self._on_downloader_log_line)
+        self.downloader.progress.connect(self._on_download_progress)
+        self.downloader.transfer_stats.connect(self._on_download_transfer_stats)
+        self.downloader.password_required.connect(self._on_password_required)
+        self.downloader.steam_guard_required.connect(self._on_steam_guard_required)
+        self.downloader.steam_mobile_confirm.connect(self._on_steam_mobile_confirm)
+        self.downloader.auth_submitted.connect(self._on_download_auth_submitted)
+        self.downloader.error.connect(self._show_error)
+        self.downloader.state_changed.connect(self._on_download_state)
+
+        self.versions_page.selection_changed.connect(self._on_version_selection_changed)
+        self.versions_page.download_requested.connect(self._on_download_clicked)
+        self.versions_page.delete_requested.connect(self._on_delete_requested)
+        self.versions_page.open_folder_requested.connect(self._on_open_version_folder)
+
+        self.profiles_page.create_requested.connect(self._on_profile_create)
+        self.profiles_page.edit_requested.connect(self._on_profile_edit)
+        self.profiles_page.delete_requested.connect(self._on_profile_delete)
+        self.profiles_page.selection_changed.connect(self._on_profile_page_selection)
+
+        self.backups_page.backup_requested.connect(self._on_config_backup)
+        self.backups_page.restore_requested.connect(self._on_config_restore)
+
+        self.settings_page.install_root_saved.connect(self._on_settings_saved)
+        self.settings_page.language_changed.connect(self._on_language_changed)
+        self.settings_page.ui_reset_requested.connect(self._on_ui_reset_requested)
+        self.settings_page.steam_login_forgotten.connect(self._on_steam_login_forgotten)
+
+        self.news_tab = self.news_page.news_tab
+        self._ensure_install_root_configured()
+        self.retranslate_ui()
+        self._restoring_ui = True
+        self._seed_persisted_folder_sizes()
+        self._restore_window_geometry()
+        self._restore_sidebar_page()
+        self._restore_log_panel()
+        self._refresh_disk_info()
+        self._refresh_game_detection()
+        self._reload_profiles_ui()
+        self._restoring_ui = False
+
+    def _on_language_changed(self, locale: str) -> None:
+        set_locale(locale)
+        self.retranslate_ui()
+
+    def _ensure_install_root_configured(self) -> None:
+        while True:
+            if self._settings.has_install_root():
+                path = self._settings.install_root()
+                if install_root_volume_available(path):
+                    return
+                QMessageBox.warning(
+                    self,
+                    tr("app.title"),
+                    tr("main.install_root_drive_missing"),
+                )
+                initial = str(path)
+            else:
+                initial = str(suggested_install_root())
+
+            dialog = InstallRootDialog(self, initial_path=initial)
+            dialog.retranslate_ui()
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                if self._app is not None:
+                    self._app.quit()
+                return
+            chosen = dialog.path()
+            if not chosen:
+                continue
+            root = Path(chosen)
+            if not install_root_volume_available(root):
+                QMessageBox.warning(
+                    self,
+                    tr("app.title"),
+                    tr("main.install_root_drive_missing"),
+                )
+                continue
+            self._settings.set_install_root(root)
+            self.settings_page.reload_from_settings()
+            return
+
+    def retranslate_ui(self) -> None:
+        self.setWindowTitle(tr("app.title"))
+        for row, (_key, label_key) in enumerate(self._nav_items):
+            item = self.sidebar.item(row)
+            if item is not None:
+                item.setText(tr(label_key))
+        if self._settings_nav_item is not None:
+            self._settings_nav_item.setText(tr("nav.settings"))
+        self._sync_sidebar_layout()
+
+        self.recheck_license_button.setText(tr("main.refresh_detection"))
+        self._refresh_download_speed_label()
+        self.lbl_version_combo.setText(tr("main.version_label"))
+        self.lbl_render_combo.setText(tr("main.render_label"))
+        self.render_api_combo.setItemText(0, tr("main.render_dx12"))
+        self.render_api_combo.setItemText(1, tr("main.render_dx11"))
+        self.cancel_button.setText(tr("main.cancel"))
+        self.log_toggle.setText(
+            tr("main.log_hide") if self.log_panel.isVisible() else tr("main.log_show")
+        )
+        self.play_button.setText(
+            tr("main.launching") if self._play_launching else tr("main.play")
+        )
+
+        self.settings_page.retranslate_ui()
+        self.versions_page.retranslate_ui()
+        self.backups_page.retranslate_ui()
+        self.profiles_page.retranslate_ui()
+        self.mods_tab.retranslate_ui()
+        self.news_tab.retranslate_ui()
+        self._refresh_versions_hint()
+        self._refresh_game_detection()
+        self._update_profile_status()
+        self._refresh_disk_info()
+        self._tick_download_wait_label()
+
+    def _sync_sidebar_layout(self) -> None:
+        hint = QSize(_SIDEBAR_WIDTH - 16, _SIDEBAR_ITEM_HEIGHT)
+        for index in range(self.sidebar.count()):
+            item = self.sidebar.item(index)
+            if item is not None:
+                item.setSizeHint(hint)
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                )
+
+    def _refresh_download_speed_label(self) -> None:
+        if self.downloader.is_running():
+            return
+        self.download_speed_label.setText(tr("main.download_speed_idle"))
+
+    def _seed_persisted_folder_sizes(self) -> None:
+        for path_key, (size, _ts) in self._settings.ui_folder_sizes().items():
+            path = Path(path_key)
+            if not path.is_dir():
+                continue
+            self._size_service.seed(path, size)
+
+    def _restore_window_geometry(self) -> None:
+        saved = self._settings.ui_window_geometry()
+        if saved is None:
+            self._center_default_window()
+            return
+        fitted = fit_window_geometry(
+            saved,
+            min_width=self.minimumWidth(),
+            min_height=self.minimumHeight(),
+        )
+        if fitted.maximized:
+            self.showNormal()
+        self.setGeometry(fitted.x, fitted.y, fitted.width, fitted.height)
+        if fitted.maximized:
+            self.showMaximized()
+
+    def _center_default_window(self) -> None:
+        self.resize(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        x = area.x() + max(0, (area.width() - DEFAULT_WINDOW_WIDTH) // 2)
+        y = area.y() + max(0, (area.height() - DEFAULT_WINDOW_HEIGHT) // 2)
+        self.move(x, y)
+
+    def _restore_sidebar_page(self) -> None:
+        page = self._settings.ui_sidebar_page()
+        for row in range(self.sidebar.count()):
+            item = self.sidebar.item(row)
+            if item is None:
+                continue
+            key = item.data(Qt.ItemDataRole.UserRole)
+            if key == page:
+                self.sidebar.setCurrentRow(row)
+                return
+        self.sidebar.setCurrentRow(0)
+
+    def _restore_log_panel(self) -> None:
+        visible = self._settings.ui_log_visible()
+        self.log_toggle.blockSignals(True)
+        self.log_toggle.setChecked(visible)
+        self.log_toggle.blockSignals(False)
+        self.log_panel.setVisible(visible)
+
+    def _save_window_geometry(self) -> None:
+        if self._restoring_ui:
+            return
+        maximized = self.isMaximized()
+        rect = self.normalGeometry() if maximized else self.geometry()
+        geometry = WindowGeometry(
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            maximized,
+        )
+        self._settings.set_ui_window_geometry(geometry)
+
+    def _save_sidebar_page(self) -> None:
+        if self._restoring_ui:
+            return
+        row = self.sidebar.currentRow()
+        if row < 0:
+            return
+        item = self.sidebar.item(row)
+        if item is None:
+            return
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(key, str):
+            self._settings.set_ui_sidebar_page(key)
+
+    def _save_log_visible(self) -> None:
+        if self._restoring_ui:
+            return
+        self._settings.set_ui_log_visible(self.log_panel.isVisible())
+
+    def _save_selected_version(self) -> None:
+        if self._restoring_ui or self._applying_profile:
+            return
+        target = self._selected_target()
+        if target is None:
+            return
+        name = self._target_version_name(target)
+        if name:
+            self._settings.set_ui_selected_version(name)
+
+    def _apply_saved_version_selection(self) -> bool:
+        name = self._settings.ui_selected_version()
+        if not name:
+            return False
+        self.versions_page.select_version_name(name, STEAM_VERSION_KEY)
+        return self.versions_page.selected_target() is not None
+
+    def _save_ui_state(self) -> None:
+        self._save_window_geometry()
+        self._save_sidebar_page()
+        self._save_log_visible()
+        self._save_selected_version()
+
+    def _on_ui_reset_requested(self) -> None:
+        self._settings.reset_ui_settings()
+        self._settings.set_render_api(DEFAULT_RENDER_API)
+        self._restoring_ui = True
+        self._size_service.clear_cache()
+        self.showNormal()
+        self._center_default_window()
+        self.sidebar.setCurrentRow(0)
+        self.log_toggle.blockSignals(True)
+        self.log_toggle.setChecked(False)
+        self.log_toggle.blockSignals(False)
+        self.log_panel.hide()
+        index = self.render_api_combo.findData(DEFAULT_RENDER_API)
+        if index >= 0:
+            self.render_api_combo.setCurrentIndex(index)
+        self.log_toggle.setText(tr("main.log_show"))
+        self._refresh_game_detection()
+        self._restoring_ui = False
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._save_ui_state()
+        super().closeEvent(event)
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        self._save_window_geometry()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._save_window_geometry()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and not self._restoring_ui:
+            self._save_window_geometry()
+
+    def _on_nav_changed(self, row: int) -> None:
+        if row < 0 or row >= self.sidebar.count():
+            return
+        key = self.sidebar.item(row).data(Qt.ItemDataRole.UserRole)
+        mapping = {
+            "versions": 0,
+            "mods": 1,
+            "profiles": 2,
+            "news": 3,
+            "backups": 4,
+            "settings": 5,
+        }
+        if isinstance(key, str) and key in mapping:
+            self.stack.setCurrentIndex(mapping[key])
+        self._save_sidebar_page()
+
+    def _on_log_toggled(self, visible: bool) -> None:
+        self.log_panel.setVisible(visible)
+        self.log_toggle.setText(
+            tr("main.log_hide") if visible else tr("main.log_show")
+        )
+        self._save_log_visible()
+
+    def _on_dir_size_ready(self, key: str, size: object) -> None:
+        if not isinstance(size, int):
+            return
+        self.versions_page.update_size(Path(key), size)
+        self._settings.remember_ui_folder_size(key, size)
+        combo_index = self.version_combo.currentIndex()
+        if combo_index < 0:
+            return
+        target = self.version_combo.currentData()
+        if isinstance(target, LaunchTarget) and str(target.root.resolve()) == key:
+            pass
+
+    def _reload_profiles_ui(self) -> None:
+        profiles = self._settings.profiles()
+        active = self._settings.active_profile_id()
+        self.profiles_page.set_profiles(profiles, active)
+        self._update_profile_status()
+
+    def _update_profile_status(self) -> None:
+        profile = self._active_profile()
+        if profile is None:
+            self.profile_status.setText(tr("main.profile_no_active"))
+        else:
+            self.profile_status.setText(tr("main.profile_named", name=profile.name))
+
+    def _on_profile_page_selection(self, profile_id: int | None) -> None:
+        self._settings.set_active_profile_id(profile_id)
+        self._update_profile_status()
+        profile = self._active_profile()
+        if profile is not None:
+            self._apply_profile(profile)
+        self.mods_tab.refresh()
+
+    def _active_profile(self) -> Profile | None:
+        profile_id = self._settings.active_profile_id()
+        if profile_id is None:
+            return None
+        return self._settings.profile(profile_id)
+
+    def _save_profile_enabled_mods(self, profile_id: int, enabled_mods: list[str]) -> None:
+        self._settings.save_profile(profile_id, enabled_mods=enabled_mods)
+
+    @staticmethod
+    def _target_version_name(target: LaunchTarget) -> str | None:
+        if target.kind == "steam":
+            return STEAM_VERSION_KEY
+        if target.version is not None:
+            return target.version.name
+        return None
+
+    def _apply_profile(self, profile: Profile) -> None:
+        self._applying_profile = True
+        self.versions_page.select_version_name(profile.version_name, STEAM_VERSION_KEY)
+        self._sync_version_combo_to_selection()
+        index = self.render_api_combo.findData(profile.render_api)
+        if index >= 0:
+            self.render_api_combo.setCurrentIndex(index)
+        self._applying_profile = False
+        self._save_selected_version()
+
+    def _selected_target(self) -> LaunchTarget | None:
+        return self.versions_page.selected_target()
+
+    @staticmethod
+    def _target_root_key(target: LaunchTarget | None) -> str | None:
+        if target is None:
+            return None
+        return str(target.root.resolve())
+
+    def _current_target(self) -> LaunchTarget | None:
+        data = self.version_combo.currentData()
+        if isinstance(data, LaunchTarget):
+            return data
+        return self._selected_target()
+
+    def _launch_target(self) -> LaunchTarget | None:
+        return self._current_target()
+
+    def _sync_version_combo_to_selection(self) -> None:
+        target = self.versions_page.selected_target()
+        key = self._target_root_key(target)
+        if key is None:
+            return
+        for i in range(self.version_combo.count()):
+            data = self.version_combo.itemData(i)
+            if isinstance(data, LaunchTarget) and self._target_root_key(data) == key:
+                self.version_combo.blockSignals(True)
+                self.version_combo.setCurrentIndex(i)
+                self.version_combo.blockSignals(False)
+                return
+
+    def _restore_version_selection(
+        self,
+        targets: list[LaunchTarget],
+        *,
+        prev_root: str | None,
+        prev_version: str | None,
+    ) -> bool:
+        if prev_root:
+            for target in targets:
+                if self._target_root_key(target) == prev_root:
+                    self.versions_page.select_target(target)
+                    return True
+        if prev_version:
+            self.versions_page.select_version_name(prev_version, STEAM_VERSION_KEY)
+            if self.versions_page.selected_target() is not None:
+                return True
+        return False
+
+    def _rebuild_version_combo(self, targets: list[LaunchTarget]) -> None:
+        self.version_combo.blockSignals(True)
+        self.version_combo.clear()
+        for target in targets:
+            if target.kind == "steam":
+                label = tr("main.combo_steam")
+            else:
+                version = target.version
+                label = version.name if version else target.title
+            self.version_combo.addItem(label, target)
+        self.version_combo.blockSignals(False)
+        self._sync_version_combo_to_selection()
+
+    def _on_version_combo_changed(self, _index: int) -> None:
+        target = self.version_combo.currentData()
+        if isinstance(target, LaunchTarget):
+            self.versions_page.select_target(target)
+            self._update_action_buttons()
+            self.mods_tab.refresh()
+
+    def _on_version_selection_changed(self, _target: LaunchTarget) -> None:
+        self._sync_version_combo_to_selection()
+        self._update_action_buttons()
+        self.mods_tab.refresh()
+        self._save_selected_version()
+
+    def _install_root(self) -> Path:
+        return self._settings.install_root()
+
+    def _refresh_disk_info(self) -> None:
+        root = self._install_root()
+        self.disk_status.setText(
+            tr("disk.status", root=root, summary=disk_usage_summary(root))
+        )
+
+    def _refresh_game_detection(self) -> None:
+        self._steam_install = detect_steam_game(self._settings.steam_game_path())
+        self._reload_versions()
+        targets = build_launch_targets(
+            self._steam_install, self._install_root(), self._versions
+        )
+        summary = summarize_game_presence(self._steam_install, targets)
+        has_exe = any(t.executable for t in targets)
+        self.license_status.setText(summary)
+        self.license_status.setObjectName("StatusOk" if has_exe else "StatusMuted")
+        self.license_status.style().unpolish(self.license_status)
+        self.license_status.style().polish(self.license_status)
+        self._update_action_buttons()
+
+    def _refresh_versions_hint(self) -> None:
+        path = versions_file_path(self._project_root)
+        self.versions_page.set_hint(
+            tr("main.versions_hint", file=path.name)
+        )
+
+    def _reload_versions(self) -> None:
+        path = versions_file_path(self._project_root)
+        try:
+            self._versions = load_versions(path)
+        except (OSError, ValueError) as exc:
+            self._show_error(str(exc))
+            self._versions = []
+            self._refresh_versions_hint()
+            return
+
+        self._refresh_versions_hint()
+        targets = build_launch_targets(
+            self._steam_install, self._install_root(), self._versions
+        )
+        prev = self.versions_page.selected_target()
+        prev_root = self._target_root_key(prev)
+        prev_version = self._target_version_name(prev) if prev is not None else None
+        self.versions_page.set_targets(targets)
+        self._rebuild_version_combo(targets)
+
+        if targets:
+            if not self._restore_version_selection(
+                targets,
+                prev_root=prev_root,
+                prev_version=prev_version,
+            ):
+                profile = self._active_profile()
+                if profile is not None:
+                    self.versions_page.select_version_name(
+                        profile.version_name, STEAM_VERSION_KEY
+                    )
+                elif not self._apply_saved_version_selection():
+                    self.versions_page.select_target(targets[0])
+            self._sync_version_combo_to_selection()
+
+        for target in targets:
+            if target.installed and target.root.is_dir():
+                self._size_service.request(target.root)
+
+        self._update_action_buttons()
+        self.mods_tab.refresh()
+
+    def _update_action_buttons(self) -> None:
+        target = self._current_target()
+        downloading = self.downloader.is_running()
+        launching = self._launch_thread is not None
+        if target is None:
+            can_launch = False
+        elif target.kind == "steam":
+            can_launch = target.executable is not None
+        else:
+            can_launch = target.executable is not None
+        self.play_button.setEnabled(not downloading and can_launch and not launching)
+        self.settings_page.set_download_options_enabled(True)
+        self.versions_page.set_interactive(downloading=downloading)
+
+    def _selected_render_api(self) -> str:
+        api = self.render_api_combo.currentData()
+        return api if isinstance(api, str) else self._settings.render_api()
+
+    def _on_render_api_changed(self) -> None:
+        if self._applying_profile:
+            return
+        api = self.render_api_combo.currentData()
+        if not isinstance(api, str):
+            return
+        profile = self._active_profile()
+        if profile is not None:
+            self._settings.save_profile(profile.id, render_api=api)
+            return
+        self._settings.set_render_api(api)
+
+    def _launch_options_from_profile(self) -> tuple[str, str, set[str]]:
+        profile = self._active_profile()
+        if profile is None:
+            return self._selected_render_api(), "", set()
+        launch_args = profile.launch_args
+        legacy_cli = [m for m in profile.enabled_mods if m.startswith("-")]
+        if legacy_cli:
+            launch_args = (launch_args + " " + " ".join(legacy_cli)).strip()
+        pak_ids = {m for m in profile.enabled_mods if m and not m.startswith("-")}
+        return profile.render_api, launch_args, pak_ids
+
+    def _resolve_mod_paths_for_target(self, target: LaunchTarget) -> VersionModPaths:
+        return resolve_version_mod_paths(target)
+
+    def _resolve_mod_paths_for_version_name(self, version_name: str) -> VersionModPaths | None:
+        target = self.versions_page.target_by_version_name(version_name)
+        if target is not None:
+            return resolve_version_mod_paths(target)
+        for version in self._versions:
+            if version.name != version_name:
+                continue
+            root = version_directory(self._install_root(), version.name)
+            return resolve_version_mod_paths(
+                LaunchTarget(
+                    kind="depot",
+                    title=version.name,
+                    root=root,
+                    executable=None,
+                    version=version,
+                )
+            )
+        if version_name == STEAM_VERSION_KEY and self._steam_install.steam_game_dir is not None:
+            root = self._steam_install.steam_game_dir
+            return resolve_version_mod_paths(
+                LaunchTarget(
+                    kind="steam",
+                    title="steam",
+                    root=root,
+                    executable=None,
+                )
+            )
+        return None
+
+    def _on_launch_clicked(self) -> None:
+        if self._launch_thread is not None:
+            return
+        target = self._launch_target()
+        if target is None:
+            return
+        profile = self._active_profile()
+        render_api, launch_args, pak_ids = self._launch_options_from_profile()
+        sync_mods = profile is not None
+        mod_paths = (
+            self._resolve_mod_paths_for_target(target) if sync_mods else None
+        )
+        self._play_launching = True
+        self.play_button.setText(tr("main.launching"))
+        self.play_button.setEnabled(False)
+
+        self._launch_thread = QThread(self)
+        self._launch_worker = LaunchFlowWorker(
+            target,
+            self._steam_install,
+            sync_mods=sync_mods,
+            mod_paths=mod_paths,
+            pak_ids=pak_ids,
+            game_paks_dir=resolve_paks_dir(target),
+            import_appdata_vault=target.kind == "steam",
+            render_api=render_api,
+            launch_args=launch_args,
+        )
+        self._launch_worker.moveToThread(self._launch_thread)
+        self._launch_thread.started.connect(self._launch_worker.run)
+        self._launch_worker.finished.connect(self._on_launch_finished)
+        self._launch_worker.finished.connect(self._launch_thread.quit)
+        self._launch_worker.finished.connect(self._launch_worker.deleteLater)
+        self._launch_thread.finished.connect(self._launch_thread.deleteLater)
+        self._launch_thread.finished.connect(self._clear_launch_thread)
+        self._launch_thread.start()
+
+    def _clear_launch_thread(self) -> None:
+        self._launch_thread = None
+        self._launch_worker = None
+
+    def _on_launch_finished(self, result: object) -> None:
+        self._play_launching = False
+        self.play_button.setText(tr("main.play"))
+        if not isinstance(result, LaunchFlowResult):
+            self._update_action_buttons()
+            return
+        for line in result.log_lines:
+            self._append_log(line)
+        if result.game_still_running:
+            QMessageBox.warning(
+                self,
+                tr("app.title"),
+                tr("launch.game_running"),
+            )
+        elif result.missing_executable:
+            QMessageBox.critical(
+                self,
+                tr("app.title"),
+                tr("launch.missing_exe"),
+            )
+        elif result.user_message:
+            QMessageBox.critical(self, tr("app.title"), result.user_message)
+        self._update_action_buttons()
+
+    def _on_open_version_folder(self, target: LaunchTarget) -> None:
+        open_in_file_manager(target.root)
+
+    def _on_delete_requested(self, target: LaunchTarget) -> None:
+        if self.downloader.is_running():
+            QMessageBox.information(
+                self,
+                tr("action.delete"),
+                tr("delete.wait_download"),
+            )
+            return
+        if target.version is None:
+            return
+        version = target.version
+        cached = self._size_service.cached_bytes(target.root)
+        size = (
+            format_bytes(cached)
+            if cached is not None
+            else tr("delete.size_pending")
+        )
+        answer = QMessageBox.question(
+            self,
+            tr("delete.title"),
+            tr("delete.confirm", path=target.root, size=size),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if self._delete_thread is not None:
+            return
+        self._pending_delete_root = target.root.resolve()
+        self._delete_thread = QThread(self)
+        self._delete_worker = DeleteVersionWorker(self._pending_delete_root)
+        self._delete_worker.moveToThread(self._delete_thread)
+        self._delete_thread.started.connect(self._delete_worker.run)
+        self._delete_worker.finished.connect(self._on_delete_finished)
+        self._delete_worker.finished.connect(self._delete_thread.quit)
+        self._delete_worker.finished.connect(self._delete_worker.deleteLater)
+        self._delete_thread.finished.connect(self._delete_thread.deleteLater)
+        self._delete_thread.finished.connect(self._clear_delete_thread)
+        self._delete_thread.start()
+
+    def _clear_delete_thread(self) -> None:
+        self._delete_thread = None
+        self._delete_worker = None
+
+    def _on_delete_finished(self, ok: bool, message: str) -> None:
+        root = self._pending_delete_root
+        self._pending_delete_root = None
+        if not ok:
+            QMessageBox.critical(self, tr("app.title"), message)
+            return
+        if root is not None:
+            self._size_service.invalidate(root)
+            self._settings.remove_ui_folder_size(str(root))
+        self._refresh_game_detection()
+        self._refresh_disk_info()
+        self._append_log(tr("delete.log_ok"))
+
+    def _run_config_backup(self, label: str) -> bool:
+        _ = label
+        try:
+            backup = create_backup()
+        except (FileNotFoundError, OSError) as exc:
+            self._append_log(tr("launch.backup_failed", error=str(exc)))
+            return False
+        for removed in prune_backups(MAX_BACKUPS):
+            self._append_log(tr("launch.backup_removed", backup_id=removed))
+        self._append_log(
+            tr(
+                "launch.backup_ok",
+                backup_id=backup.backup_id,
+                files=", ".join(backup.files),
+            )
+        )
+        return True
+
+    def _on_config_backup(self) -> None:
+        if not self._run_config_backup("backup"):
+            QMessageBox.warning(self, tr("backup.title"), tr("backup.fail"))
+
+    def _on_config_restore(self) -> None:
+        if is_ready_or_not_running():
+            QMessageBox.warning(
+                self,
+                tr("backup.restore_title"),
+                tr("backup.close_game"),
+            )
+            return
+        dialog = ConfigRestoreDialog(self)
+        dialog.retranslate_ui()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        backup_id = dialog.selected_backup_id()
+        if not backup_id:
+            return
+        answer = QMessageBox.question(
+            self,
+            tr("backup.restore_title"),
+            tr("backup.restore_confirm", backup_id=backup_id),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            logs = restore_backup(backup_id)
+        except (FileNotFoundError, OSError) as exc:
+            QMessageBox.critical(self, tr("backup.restore_title"), str(exc))
+            return
+        for line in logs:
+            self._append_log(line)
+
+    def _on_settings_saved(self) -> None:
+        self._refresh_disk_info()
+        self._refresh_game_detection()
+
+    def _on_steam_login_forgotten(self, removed: object) -> None:
+        if not isinstance(removed, list):
+            return
+        for path in removed:
+            if isinstance(path, str) and path.strip():
+                self._append_log(tr("settings.forget_steam_removed", path=path))
+
+    def _on_profile_create(self) -> None:
+        dialog = ProfileDialog(
+            self._versions,
+            self._resolve_mod_paths_for_version_name,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.values()
+        try:
+            profile = self._settings.add_profile(**values)
+        except sqlite3.IntegrityError:
+            QMessageBox.warning(self, tr("profile.title"), tr("profile.duplicate"))
+            return
+        self._settings.set_active_profile_id(profile.id)
+        self._reload_profiles_ui()
+        self._apply_profile(profile)
+
+    def _on_profile_edit(self) -> None:
+        profile = self._active_profile()
+        if profile is None:
+            QMessageBox.information(self, tr("profile.title"), tr("profile.select_first"))
+            return
+        dialog = ProfileDialog(
+            self._versions,
+            self._resolve_mod_paths_for_version_name,
+            profile=profile,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.values()
+        try:
+            updated = self._settings.save_profile(profile.id, **values)
+        except sqlite3.IntegrityError:
+            QMessageBox.warning(self, tr("profile.title"), tr("profile.duplicate"))
+            return
+        if updated is None:
+            return
+        self._reload_profiles_ui()
+        self._apply_profile(updated)
+
+    def _on_profile_delete(self) -> None:
+        profile = self._active_profile()
+        if profile is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            tr("profile.delete_title"),
+            tr("profile.delete_confirm", name=profile.name),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._settings.remove_profile(profile.id)
+        if self._settings.active_profile_id() == profile.id:
+            self._settings.set_active_profile_id(None)
+        self._reload_profiles_ui()
+        self.mods_tab.refresh()
+
+    def _resolve_download_credentials(
+        self,
+        *,
+        mobile: bool,
+        use_console: bool,
+    ) -> tuple[str, str] | None:
+        saved_username = self._settings.steam_username().strip()
+        dialog = CredentialsDialog(self)
+        dialog.retranslate_ui()
+        if saved_username:
+            dialog.username_edit.setText(saved_username)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+
+        username = dialog.username()
+        if not username:
+            QMessageBox.warning(self, tr("download.title"), tr("download.need_login"))
+            return None
+
+        self._settings.set_steam_username(username)
+        password = dialog.password()
+        if not use_console and mobile and not password:
+            QMessageBox.warning(
+                self,
+                tr("download.title"),
+                tr("download.need_password_mobile"),
+            )
+            return None
+        return username, password
+
+    def _check_disk_space(self) -> bool:
+        root = self._install_root()
+        free = disk_free_bytes(root)
+        if free >= LOW_FREE_SPACE_BYTES:
+            return True
+        answer = QMessageBox.warning(
+            self,
+            tr("download.low_space_title"),
+            tr(
+                "download.low_space_body",
+                free=format_bytes(free),
+                recommended=format_bytes(LOW_FREE_SPACE_BYTES),
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _on_download_clicked(self, target: LaunchTarget | None = None) -> None:
+        selected = target or self._selected_target()
+        if selected is not None:
+            self.versions_page.select_target(selected)
+            self._sync_version_combo_to_selection()
+        if selected is None or selected.kind != "depot" or selected.version is None:
+            QMessageBox.information(
+                self,
+                tr("download.title"),
+                tr("download.pick_depot"),
+            )
+            return
+        version = selected.version
+        if not self._check_disk_space():
+            return
+
+        mobile = self._settings.mobile_steam_guard()
+        use_console = self._settings.download_console_window()
+        credentials = self._resolve_download_credentials(
+            mobile=mobile,
+            use_console=use_console,
+        )
+        if credentials is None:
+            return
+        username, password = credentials
+
+        self._pending_password = password or None if not use_console else None
+        self._downloading_root = selected.root
+        self._download_integrated_ui = not use_console
+        self._clear_download_wait_ui()
+
+        self.log_panel.clear()
+        self.versions_page.auth_status_label.hide()
+        if use_console:
+            self.progress.setRange(0, 0)
+        else:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+        self.versions_page.set_downloading(selected.root, 0)
+        self.download_speed_label.setText(tr("main.download_speed_idle"))
+
+        self.downloader.start(
+            version,
+            username,
+            password=password or None,
+            install_root=self._install_root(),
+            mobile_steam_guard=mobile,
+            use_console_window=use_console,
+            login_id=self._settings.ensure_steam_login_id(),
+        )
+        password = ""
+        self._update_action_buttons()
+
+    def _on_cancel_clicked(self) -> None:
+        self._pending_password = None
+        self.downloader.cancel()
+
+    def _on_download_progress(self, value: int) -> None:
+        if self._download_bottom_wait == _DownloadBottomWait.MANIFEST:
+            self._clear_download_wait_ui()
+        self.progress.setValue(value)
+        if self._downloading_root is not None:
+            self.versions_page.set_downloading(self._downloading_root, value)
+
+    def _on_download_transfer_stats(self, stats: object) -> None:
+        if not isinstance(stats, DownloadTransferStats):
+            return
+        if self._download_bottom_wait == _DownloadBottomWait.MANIFEST:
+            self._clear_download_wait_ui()
+        self.progress.setValue(stats.percent)
+        if stats.speed_bytes_per_sec > 0:
+            self.download_speed_label.setText(format_speed(stats.speed_bytes_per_sec))
+        if self._downloading_root is not None:
+            self.versions_page.set_downloading(self._downloading_root, stats.percent)
+            self.versions_page.set_download_speed(
+                self._downloading_root,
+                stats.speed_bytes_per_sec,
+            )
+
+    def _on_password_required(self) -> None:
+        if not self.downloader.is_running():
+            return
+        if self._pending_password:
+            if self.downloader.send_stdin_line(self._pending_password):
+                self._pending_password = None
+                return
+            self._pending_password = None
+
+        dialog = CredentialsDialog(self)
+        dialog.retranslate_ui()
+        dialog.username_edit.setText(self._settings.steam_username())
+        dialog.username_edit.setEnabled(False)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        password = dialog.password()
+        if password:
+            self.downloader.send_stdin_line(password)
+
+    def _on_steam_mobile_confirm(self) -> None:
+        label = self.versions_page.auth_status_label
+        label.setText(tr("download.steam_mobile_hint"))
+        label.show()
+        self._append_log(tr("download.steam_mobile_log"))
+        self._enter_download_wait_steam_app()
+
+    def _on_steam_guard_required(self) -> None:
+        if not self.downloader.is_running():
+            return
+        self._enter_download_wait_steam_app()
+        dialog = SteamGuardDialog(self)
+        dialog.retranslate_ui()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        code = dialog.code()
+        if not code:
+            return
+        self.downloader.send_stdin_line(code)
+
+    def _on_download_state(self, state: DownloadState) -> None:
+        running = state == DownloadState.RUNNING
+        self.cancel_button.setEnabled(running)
+        if state in (DownloadState.FINISHED_OK, DownloadState.FINISHED_ERROR):
+            self._pending_password = None
+            self.versions_page.auth_status_label.hide()
+            self._clear_download_wait_ui()
+            self.progress.setRange(0, 100)
+            self.progress.setValue(100 if state == DownloadState.FINISHED_OK else 0)
+            completed_root: Path | None = None
+            if self._downloading_root is not None:
+                if state == DownloadState.FINISHED_OK:
+                    completed_root = self._downloading_root.resolve()
+                self.versions_page.set_downloading(self._downloading_root, None)
+                self._size_service.invalidate(self._downloading_root)
+                self._size_service.request(self._downloading_root)
+            self._downloading_root = None
+            self._refresh_download_speed_label()
+            self._refresh_disk_info()
+            self._refresh_game_detection()
+            if completed_root is not None:
+                for item in self.versions_page.all_targets():
+                    if self._target_root_key(item) == str(completed_root):
+                        self.versions_page.select_target(item)
+                        self._sync_version_combo_to_selection()
+                        self._save_selected_version()
+                        break
+        self._update_action_buttons()
+
+    def _enter_download_wait_steam_app(self) -> None:
+        if not self._download_integrated_ui or not self.downloader.is_running():
+            return
+        self._download_bottom_wait = _DownloadBottomWait.STEAM_APP
+        self._download_wait_since = time.monotonic()
+        self.progress.setRange(0, 0)
+        self.download_status_label.show()
+        self._tick_download_wait_label()
+        if not self._download_wait_timer.isActive():
+            self._download_wait_timer.start()
+
+    def _enter_download_wait_manifest(self) -> None:
+        if not self._download_integrated_ui or not self.downloader.is_running():
+            return
+        if self._download_bottom_wait == _DownloadBottomWait.STEAM_APP:
+            return
+        self._download_bottom_wait = _DownloadBottomWait.MANIFEST
+        self._download_wait_since = time.monotonic()
+        self.progress.setRange(0, 0)
+        self.download_status_label.show()
+        self._tick_download_wait_label()
+        if not self._download_wait_timer.isActive():
+            self._download_wait_timer.start()
+
+    def _transition_steam_app_wait_to_manifest(self) -> None:
+        if not self._download_integrated_ui or not self.downloader.is_running():
+            return
+        self._download_bottom_wait = _DownloadBottomWait.MANIFEST
+        self._download_wait_since = time.monotonic()
+        self._tick_download_wait_label()
+        if not self._download_wait_timer.isActive():
+            self._download_wait_timer.start()
+
+    def _clear_download_wait_ui(self) -> None:
+        self._download_bottom_wait = _DownloadBottomWait.NONE
+        self._download_wait_since = None
+        self._download_wait_timer.stop()
+        self.download_status_label.hide()
+        if (
+            self.downloader.is_running()
+            and self._download_integrated_ui
+            and self.progress.maximum() == 0
+        ):
+            self.progress.setRange(0, 100)
+
+    def _tick_download_wait_label(self) -> None:
+        if self._download_wait_since is None:
+            return
+        elapsed = int(time.monotonic() - self._download_wait_since)
+        if self._download_bottom_wait == _DownloadBottomWait.STEAM_APP:
+            self.download_status_label.setText(
+                tr("main.download_wait_steam_app", seconds=elapsed)
+            )
+        elif self._download_bottom_wait == _DownloadBottomWait.MANIFEST:
+            self.download_status_label.setText(
+                tr("main.download_fetching_manifest", seconds=elapsed)
+            )
+
+    def _on_downloader_log_line(self, line: str) -> None:
+        if self._download_integrated_ui and self.downloader.is_running():
+            if self._download_bottom_wait == _DownloadBottomWait.STEAM_APP:
+                if line_indicates_steam_auth_wait(line):
+                    self._download_wait_since = time.monotonic()
+                    self._tick_download_wait_label()
+                else:
+                    self._transition_steam_app_wait_to_manifest()
+            elif line_indicates_steam_auth_wait(line):
+                self._enter_download_wait_steam_app()
+        self._append_log(line)
+
+    def _on_download_auth_submitted(self) -> None:
+        if self._download_bottom_wait != _DownloadBottomWait.STEAM_APP:
+            self._enter_download_wait_manifest()
+
+    def _append_log(self, line: str) -> None:
+        self.log_panel.append(line)
+
+    def _show_error(self, message: str) -> None:
+        QMessageBox.critical(self, tr("app.title"), message)
+        self._append_log(tr("main.error_log", message=message))
