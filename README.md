@@ -28,7 +28,6 @@ Built by a player, for the community.
 ## Download
 
 1. Unzip the archive to any folder.
-2. Download [DepotDownloader](https://github.com/SteamRE/DepotDownloader/releases) and place `DepotDownloader.exe` in `tools/DepotDownloader/`.
 3. Run `Rexon.exe`.
 
 Windows may show a SmartScreen warning because the app is not signed. Click **More info → Run anyway**.
@@ -108,6 +107,5 @@ Rexon: бесплатный неофициальный лаунчер для Rea
 - Каждая версия занимает **25+ ГБ**.
 - Старые версии работают только в одиночной игре и с модами. На официальных серверах, скорее всего, не заработают.
 - Пароль Steam лаунчер не хранит.
-- Распакуй архив, положи `DepotDownloader.exe` в `tools/DepotDownloader/` и запусти `Rexon.exe`.
 
 Вопросы и баги пиши в [Discord](https://discord.gg/JX9r46VEEq).
