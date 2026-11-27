@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -51,6 +52,64 @@ class CredentialsDialog(QDialog):
 
     def password(self) -> str:
         return self.password_edit.text()
+
+
+class RemoveVersionDialog(QDialog):
+    LIST_ONLY = 1
+    LIST_AND_FILES = 2
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        version_name: str = "",
+        files_on_disk: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self._choice = 0
+        self._files_on_disk = files_on_disk
+        layout = QVBoxLayout(self)
+
+        self._body = QLabel()
+        self._body.setWordWrap(True)
+        layout.addWidget(self._body)
+
+        buttons = QHBoxLayout()
+        self.list_and_files_button = QPushButton()
+        self.list_and_files_button.clicked.connect(self._pick_list_and_files)
+        buttons.addWidget(self.list_and_files_button)
+
+        self.list_only_button = QPushButton()
+        self.list_only_button.clicked.connect(self._pick_list_only)
+        buttons.addWidget(self.list_only_button)
+        layout.addLayout(buttons)
+
+        self._version_name = version_name
+        self.retranslate_ui()
+        self.list_and_files_button.setEnabled(self._files_on_disk)
+
+    def retranslate_ui(self) -> None:
+        self.setWindowTitle(tr("remove.dialog_title"))
+        if self._files_on_disk:
+            self._body.setText(tr("remove.dialog_body", name=self._version_name))
+        else:
+            self._body.setText(
+                tr("remove.dialog_body_not_downloaded", name=self._version_name)
+            )
+        self.list_only_button.setText(tr("remove.action_list_only"))
+        self.list_and_files_button.setText(tr("remove.action_list_and_files"))
+        self.list_and_files_button.setEnabled(self._files_on_disk)
+
+    def _pick_list_only(self) -> None:
+        self._choice = self.LIST_ONLY
+        self.accept()
+
+    def _pick_list_and_files(self) -> None:
+        self._choice = self.LIST_AND_FILES
+        self.accept()
+
+    def choice(self) -> int:
+        return self._choice
 
 
 class InstallRootDialog(QDialog):

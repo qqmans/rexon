@@ -20,12 +20,15 @@ class VersionCard(QFrame):
     clicked = Signal(object)
     download_clicked = Signal(object)
     delete_clicked = Signal(object)
+    restore_clicked = Signal(object)
     open_folder_clicked = Signal(object)
 
     def __init__(self, target: LaunchTarget, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._target = target
         self._status_key = ""
+        self._hidden_listing = False
+        self._user_added = False
         self.setObjectName("VersionCard")
         self.setProperty("selected", False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -42,6 +45,10 @@ class VersionCard(QFrame):
         font.setBold(True)
         self.title_label.setFont(font)
         top.addWidget(self.title_label, stretch=1)
+        self.custom_label = QLabel()
+        self.custom_label.setObjectName("CustomVersionBadge")
+        self.custom_label.hide()
+        top.addWidget(self.custom_label)
         self.status_label = QLabel()
         top.addWidget(self.status_label)
         layout.addLayout(top)
@@ -78,9 +85,14 @@ class VersionCard(QFrame):
         )
         buttons.addWidget(self.open_button)
 
-        self.delete_button = QPushButton()
-        self.delete_button.clicked.connect(self._emit_delete_clicked)
-        buttons.addWidget(self.delete_button)
+        self.remove_button = QPushButton()
+        self.remove_button.clicked.connect(self._emit_delete_clicked)
+        buttons.addWidget(self.remove_button)
+
+        self.restore_button = QPushButton()
+        self.restore_button.hide()
+        self.restore_button.clicked.connect(self._emit_restore_clicked)
+        buttons.addWidget(self.restore_button)
         buttons.addStretch()
         layout.addLayout(buttons)
 
@@ -93,7 +105,9 @@ class VersionCard(QFrame):
     def retranslate_ui(self) -> None:
         self.download_button.setText(tr("card.download"))
         self.open_button.setText(tr("card.open_folder"))
-        self.delete_button.setText(tr("card.delete"))
+        self.remove_button.setText(tr("card.remove"))
+        self.restore_button.setText(tr("card.restore"))
+        self.custom_label.setText(tr("card.custom"))
         if self._status_key == "downloading":
             self.status_label.setText(tr("card.downloading"))
         elif self._status_key:
@@ -141,7 +155,8 @@ class VersionCard(QFrame):
                 self.status_label.setText(tr("card.not_downloaded"))
                 self.status_label.setObjectName("StatusMuted")
             self.download_button.hide()
-            self.delete_button.hide()
+            self.remove_button.hide()
+            self.restore_button.hide()
             self.open_button.setVisible(target.root.is_dir())
             if not target.installed:
                 self.size_label.setText("")
@@ -165,12 +180,30 @@ class VersionCard(QFrame):
             self.status_label.setText(tr("card.not_downloaded"))
             self.status_label.setObjectName("StatusMuted")
 
-        self.download_button.setVisible(True)
-        self.delete_button.setVisible(target.installed)
-        self.open_button.setVisible(target.installed)
+        self.custom_label.setVisible(
+            self._user_added and not self._hidden_listing and target.kind == "depot"
+        )
+        self.download_button.setVisible(not self._hidden_listing)
+        self.remove_button.setVisible(not self._hidden_listing)
+        self.restore_button.setVisible(self._hidden_listing)
+        self.open_button.setVisible(target.installed and not self._hidden_listing)
+
+    def set_hidden_listing(self, hidden: bool) -> None:
+        self._hidden_listing = hidden
+        self.setProperty("hiddenVersion", hidden)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.refresh_state()
+
+    def set_user_added(self, user_added: bool) -> None:
+        self._user_added = user_added
+        self.custom_label.setVisible(user_added and not self._hidden_listing)
 
     def _emit_delete_clicked(self) -> None:
         self.delete_clicked.emit(self._target)
+
+    def _emit_restore_clicked(self) -> None:
+        self.restore_clicked.emit(self._target)
 
     def _click_targeted_button(self, event) -> QPushButton | None:
         widget = self.childAt(event.position().toPoint())

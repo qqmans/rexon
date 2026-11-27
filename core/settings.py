@@ -9,6 +9,14 @@ from core.install_paths import suggested_install_root
 from core.os_locale import default_locale_from_windows
 from core.db_paths import launcher_db_path
 from core.profiles import Profile, create_profile, delete_profile, get_profile, list_profiles, update_profile
+from core.version_store import (
+    delete_user_version,
+    hide_manifest,
+    list_hidden_manifest_ids,
+    list_user_versions,
+    unhide_manifest,
+)
+from core.versions import GameVersion
 from core.render_api import DEFAULT_RENDER_API, RenderApi, normalize_render_api
 from core.depot_session import clear_depot_downloader_sessions
 from core.ui_state import (
@@ -44,6 +52,9 @@ class AppSettings:
 
     def _path(self) -> Path:
         return self._db_path
+
+    def db_path(self) -> Path:
+        return self._path()
 
     def has_install_root(self) -> bool:
         with db_connection(self._path()) as conn:
@@ -282,6 +293,30 @@ class AppSettings:
                 return
             del merged[key]
             set_setting(conn, "ui_folder_sizes", folder_sizes_to_json(merged))
+
+    def show_hidden_versions(self) -> bool:
+        with db_connection(self._path()) as conn:
+            raw = get_setting(conn, "show_hidden_versions", None)
+        return _read_bool(raw, default=False)
+
+    def set_show_hidden_versions(self, enabled: bool) -> None:
+        with db_connection(self._path()) as conn:
+            set_setting(conn, "show_hidden_versions", "1" if enabled else "0")
+
+    def hidden_manifest_ids(self) -> set[str]:
+        return list_hidden_manifest_ids(self._path())
+
+    def hide_version_manifest(self, manifest_id: str) -> None:
+        hide_manifest(manifest_id, self._path())
+
+    def unhide_version_manifest(self, manifest_id: str) -> None:
+        unhide_manifest(manifest_id, self._path())
+
+    def user_versions(self) -> list[GameVersion]:
+        return list_user_versions(self._path())
+
+    def remove_user_version_record(self, manifest_id: str) -> bool:
+        return delete_user_version(manifest_id, self._path())
 
     def forget_steam_login(self, project_root: Path) -> list[str]:
         removed = clear_depot_downloader_sessions(project_root=project_root)

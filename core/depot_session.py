@@ -4,6 +4,8 @@ import os
 import shutil
 from pathlib import Path
 
+from core.depot_bootstrap import depot_install_dir
+
 _ACCOUNT_CONFIG_NAME = "account.config"
 
 
@@ -30,6 +32,7 @@ def _remove_isolated_depot_account_configs(local_app_data: Path) -> list[str]:
 
 
 def _remove_legacy_depot_dirs(*, project_root: Path) -> list[str]:
+    _ = project_root
     removed: list[str] = []
     local = os.environ.get("LOCALAPPDATA", "").strip()
     roaming = os.environ.get("APPDATA", "").strip()
@@ -38,7 +41,7 @@ def _remove_legacy_depot_dirs(*, project_root: Path) -> list[str]:
         Path(local) / "org.SteamRE.DepotDownloader" if local else None,
         Path(roaming) / "DepotDownloader" if roaming else None,
         Path.home() / ".DepotDownloader",
-        project_root / "tools" / "DepotDownloader" / ".DepotDownloader",
+        depot_install_dir() / ".DepotDownloader",
     ]
     for path in candidates:
         if path is None or not path.exists():

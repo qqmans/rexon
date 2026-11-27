@@ -54,10 +54,6 @@ _STRINGS: dict[str, dict[str, str]] = {
         "main.license_checking": "Проверка лицензии Steam…",
         "main.license_ok": "Лицензия Steam: OK · {summary}",
         "main.license_fail": "Лицензия: {message}",
-        "main.versions_hint": (
-            "Лаунчер включает версии, актуальные на момент выпуска. "
-            "Новые сборки и manifest_id только вручную — файл {file} в папке лаунчера."
-        ),
         "main.no_license_title": "Нет лицензии Steam",
         "main.no_license_body": "{message}\n\nДействие «{action}» запрещено.",
         "action.launch": "Запуск",
@@ -123,7 +119,20 @@ _STRINGS: dict[str, dict[str, str]] = {
         "settings.lang.ru": "Русский",
         "settings.lang.en": "English",
         "settings.depot_section": "Загрузка depot (DepotDownloader)",
+        "settings.depot_path": "Путь DepotDownloader:",
+        "settings.depot_redownload": "Загрузить снова",
         "settings.mobile_guard": "Подтверждать вход в приложении Steam (без кода)",
+        "depot_bootstrap.dialog_title": "DepotDownloader",
+        "depot_bootstrap.progress": "Загрузка DepotDownloader…",
+        "depot_bootstrap.retry": "Повторить",
+        "depot_bootstrap.cancel": "Отмена",
+        "depot_bootstrap.network": "Нет сети или загрузка не удалась. {error}",
+        "depot_bootstrap.hash_mismatch": (
+            "Контрольная сумма архива не совпадает — файл повреждён или подменён."
+        ),
+        "depot_bootstrap.extract_failed": (
+            "Не удалось распаковать DepotDownloader из архива."
+        ),
         "settings.console_window": (
             "Отдельное окно консоли (если Steam Guard не пускает во встроенном режиме)"
         ),
@@ -160,6 +169,62 @@ _STRINGS: dict[str, dict[str, str]] = {
         "card.download": "Скачать",
         "card.open_folder": "Открыть папку",
         "card.delete": "Удалить",
+        "card.remove": "Удалить",
+        "card.restore": "Вернуть в список",
+        "remove.dialog_title": "Удалить версию",
+        "remove.dialog_body": "«{name}»",
+        "remove.dialog_body_not_downloaded": "«{name}»",
+        "remove.action_list_only": "Удалить из списка",
+        "remove.action_list_and_files": "Удалить",
+        "remove.no_files_on_disk": "Готово.",
+        "remove.deleted_files_ok": "Готово.",
+        "remove.blocked_download": "Дождитесь окончания загрузки этой версии.",
+        "remove.blocked_game": "Закройте игру, запущенную из этой папки, и повторите.",
+        "remove.hidden_ok": "Готово.",
+        "remove.deleted_ok": "Готово.",
+        "remove.files_failed": "Не удалось удалить файлы: {error}",
+        "remove.restored_ok": "Версия снова в списке.",
+        "settings.steam_status_section": "Статус Steam",
+        "versions.add_version": "Добавить версию",
+        "versions_info.button": "Инфо",
+        "versions_info.title": "Как добавить версии",
+        "versions_info.close": "Закрыть",
+        "versions_info.body": (
+            "<ul>"
+            "<li>Откройте <a href=\"{steamdb_url}\">страницу манифестов SteamDB</a> "
+            "для depot 1144201. Войдите в SteamDB через Steam, чтобы видеть полную историю.</li>"
+            "<li>Скопируйте Manifest ID нужной сборки (длинное число).</li>"
+            "<li>В Rexon нажмите «Добавить версию», вставьте Manifest ID, укажите название и дату из SteamDB.</li>"
+            "<li>Нажмите «Проверить»: Rexon проверит манифест через ваш Steam и покажет размер. Затем «Сохранить».</li>"
+            "<li>Старые версии работают только в одиночной игре и с модами. "
+            "На официальных серверах (EAC) зайти не получится.</li>"
+            "<li>Чтобы убрать версию, нажмите «Удалить» на её карточке.</li>"
+            "</ul>"
+        ),
+        "add_version.dialog_title": "Добавить версию",
+        "add_version.manifest_id": "Manifest ID",
+        "add_version.manifest_ph": "Только цифры",
+        "add_version.name": "Название",
+        "add_version.release_date": "Дата сборки",
+        "add_version.use_release_date": "Указать дату",
+        "add_version.steamdb_link": "Найти Manifest ID на SteamDB",
+        "add_version.check": "Проверить",
+        "add_version.save": "Сохранить",
+        "add_version.cancel": "Отмена",
+        "add_version.invalid_manifest_id": "Manifest ID должен состоять только из цифр.",
+        "add_version.name_required": "Укажите название версии.",
+        "add_version.username_required": "Сначала сохраните логин Steam в настройках.",
+        "add_version.check_required": "Сначала нажмите «Проверить» и дождитесь успешного результата.",
+        "add_version.duplicate": "Этот Manifest ID уже есть в списке.",
+        "add_version.checking": "Проверка манифеста…",
+        "add_version.check_ok": "Манифест найден: {count} файлов, {size}",
+        "add_version.check_failed_login": "Вход в Steam не удался. Проверьте логин и сессию DepotDownloader.",
+        "add_version.check_failed_manifest": "Манифест не найден или недоступен.",
+        "add_version.check_failed_output": "Не удалось разобрать ответ DepotDownloader.",
+        "add_version.saved_ok": "Версия добавлена в список.",
+        "add_version.blocked_download": "Дождитесь окончания текущей загрузки.",
+        "card.custom": "custom",
+        "settings.show_hidden_versions": "Показывать скрытые версии",
         "news.header": "Ready or Not — новости Steam",
         "news.refresh": "Обновить",
         "news.idle": "Открой вкладку или нажми «Обновить».",
@@ -327,10 +392,6 @@ _STRINGS: dict[str, dict[str, str]] = {
         "main.license_checking": "Checking Steam license…",
         "main.license_ok": "Steam license: OK · {summary}",
         "main.license_fail": "License: {message}",
-        "main.versions_hint": (
-            "The launcher ships with versions current at release time. "
-            "Add new builds and manifest_id only manually — file {file} in the launcher folder."
-        ),
         "main.no_license_title": "No Steam license",
         "main.no_license_body": "{message}\n\nAction «{action}» is blocked.",
         "action.launch": "Launch",
@@ -396,7 +457,20 @@ _STRINGS: dict[str, dict[str, str]] = {
         "settings.lang.ru": "Русский",
         "settings.lang.en": "English",
         "settings.depot_section": "Depot download (DepotDownloader)",
+        "settings.depot_path": "DepotDownloader path:",
+        "settings.depot_redownload": "Re-download",
         "settings.mobile_guard": "Confirm sign-in in Steam app (no code)",
+        "depot_bootstrap.dialog_title": "DepotDownloader",
+        "depot_bootstrap.progress": "Downloading DepotDownloader…",
+        "depot_bootstrap.retry": "Retry",
+        "depot_bootstrap.cancel": "Cancel",
+        "depot_bootstrap.network": "No network or download failed. {error}",
+        "depot_bootstrap.hash_mismatch": (
+            "Archive checksum does not match — file may be corrupt or tampered with."
+        ),
+        "depot_bootstrap.extract_failed": (
+            "Could not extract DepotDownloader from the archive."
+        ),
         "settings.console_window": (
             "Separate console window (if Steam Guard fails in integrated mode)"
         ),
@@ -433,6 +507,62 @@ _STRINGS: dict[str, dict[str, str]] = {
         "card.download": "Download",
         "card.open_folder": "Open folder",
         "card.delete": "Delete",
+        "card.remove": "Remove",
+        "card.restore": "Restore to list",
+        "remove.dialog_title": "Remove version",
+        "remove.dialog_body": "«{name}»",
+        "remove.dialog_body_not_downloaded": "«{name}»",
+        "remove.action_list_only": "Remove from list",
+        "remove.action_list_and_files": "Delete",
+        "remove.no_files_on_disk": "Done.",
+        "remove.deleted_files_ok": "Done.",
+        "remove.blocked_download": "Wait until this version finishes downloading.",
+        "remove.blocked_game": "Close the game running from this folder and try again.",
+        "remove.hidden_ok": "Done.",
+        "remove.deleted_ok": "Done.",
+        "remove.files_failed": "Could not delete files: {error}",
+        "remove.restored_ok": "Version is visible in the list again.",
+        "settings.steam_status_section": "Steam status",
+        "versions.add_version": "Add version",
+        "versions_info.button": "Info",
+        "versions_info.title": "How to add versions",
+        "versions_info.close": "Close",
+        "versions_info.body": (
+            "<ul>"
+            "<li>Open the <a href=\"{steamdb_url}\">SteamDB manifests page</a> "
+            "for depot 1144201. Sign in to SteamDB with Steam to see the full history.</li>"
+            "<li>Copy the Manifest ID of the build you want (the long number).</li>"
+            "<li>In Rexon, click Add version, paste the Manifest ID, enter a name and the date from SteamDB.</li>"
+            "<li>Click Check: Rexon verifies the manifest with your Steam account and shows its size. Then click Save.</li>"
+            "<li>Older versions work only in singleplayer and with mods. "
+            "Official servers (EAC) will not let you in.</li>"
+            "<li>To remove a version, use Remove on its card.</li>"
+            "</ul>"
+        ),
+        "add_version.dialog_title": "Add version",
+        "add_version.manifest_id": "Manifest ID",
+        "add_version.manifest_ph": "Digits only",
+        "add_version.name": "Name",
+        "add_version.release_date": "Release date",
+        "add_version.use_release_date": "Set release date",
+        "add_version.steamdb_link": "Find Manifest IDs on SteamDB",
+        "add_version.check": "Check",
+        "add_version.save": "Save",
+        "add_version.cancel": "Cancel",
+        "add_version.invalid_manifest_id": "Manifest ID must contain digits only.",
+        "add_version.name_required": "Enter a version name.",
+        "add_version.username_required": "Save your Steam login in Settings first.",
+        "add_version.check_required": "Run Check and wait for a successful result before saving.",
+        "add_version.duplicate": "This Manifest ID is already in the list.",
+        "add_version.checking": "Checking manifest…",
+        "add_version.check_ok": "Manifest found: {count} files, {size}",
+        "add_version.check_failed_login": "Steam sign-in failed. Check login and DepotDownloader session.",
+        "add_version.check_failed_manifest": "Manifest was not found or is not accessible.",
+        "add_version.check_failed_output": "Could not parse DepotDownloader output.",
+        "add_version.saved_ok": "Version added to the list.",
+        "add_version.blocked_download": "Wait until the current download finishes.",
+        "card.custom": "custom",
+        "settings.show_hidden_versions": "Show hidden versions",
         "news.header": "Ready or Not — Steam news",
         "news.refresh": "Refresh",
         "news.idle": "Open this tab or click Refresh.",
@@ -607,8 +737,7 @@ def tr(key: str, **kwargs: object) -> str:
     table = _STRINGS.get(_i18n.locale(), _STRINGS[DEFAULT_LOCALE])
     template = table.get(key)
     if template is None:
-        fallback = _STRINGS[DEFAULT_LOCALE].get(key, key)
-        template = fallback
+        template = _STRINGS[DEFAULT_LOCALE].get(key, key)
     if not kwargs:
         return template
     try:

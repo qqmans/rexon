@@ -86,7 +86,7 @@ If you encounter a bug, need help or have an idea for a new feature, visit the D
 
 ## Credits
 
-- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) (GPL-2.0, bundled in release archives, not in the repository)
+- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) (GPL-2.0) — on first use Rexon downloads it from the [official GitHub release](https://github.com/SteamRE/DepotDownloader/releases) (pinned version, checksum verified) into `%APPDATA%\RoNLauncher\tools\DepotDownloader\`; it is not bundled in Rexon archives or this repository.
 - [PySide6](https://doc.qt.io/qtforpython/)
 
 ## Disclaimer

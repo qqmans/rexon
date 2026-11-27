@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from core.depot_bootstrap import depot_downloader_exe
 from core.depot_prompts import line_indicates_steam_auth_wait
 from core.downloader import DepotDownloaderService
 from core.versions import GameVersion
@@ -21,7 +22,7 @@ def sample_version() -> GameVersion:
 
 def test_depot_downloader_path(project_root: Path) -> None:
     svc = DepotDownloaderService(project_root)
-    assert svc.depot_downloader_path() == project_root / "tools" / "DepotDownloader" / "DepotDownloader.exe"
+    assert svc.depot_downloader_path() == depot_downloader_exe()
 
 
 def test_start_fails_without_exe(qapp, tmp_path: Path, sample_version: GameVersion) -> None:
@@ -125,8 +126,9 @@ def test_steam_mobile_confirm_no_code_dialog(qapp, tmp_path: Path) -> None:
     assert codes == []
 
 
-def test_depot_downloader_present(project_root: Path) -> None:
-    exe = project_root / "tools" / "DepotDownloader" / "DepotDownloader.exe"
+def test_depot_downloader_present(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("RON_LAUNCHER_DATA", str(tmp_path))
+    exe = depot_downloader_exe()
     if not exe.is_file():
         pytest.skip("DepotDownloader.exe not installed")
     assert exe.stat().st_size > 0

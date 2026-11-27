@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -58,10 +59,26 @@ from core.ui_state import (
     fit_window_geometry,
 )
 from core.steam_license import SteamInstallInfo, detect_steam_game
-from core.versions import GameVersion, load_versions, versions_file_path
+from core.version_catalog import load_catalog_versions
+from core.version_removal import (
+    RemovalBlockReason,
+    RemoveScope,
+    remove_version_from_catalog,
+    removal_blocked,
+)
+from core.versions import GameVersion, versions_file_path
 from ui.config_restore_dialog import ConfigRestoreDialog
 from core.install_paths import install_root_volume_available, suggested_install_root
-from ui.dialogs import CredentialsDialog, InstallRootDialog, SteamGuardDialog
+from ui.add_version_dialog import AddVersionDialog
+from ui.depot_bootstrap_dialog import ensure_depot_downloader_ui
+from ui.versions_info_dialog import VersionsInfoDialog
+from ui.dialogs import (
+    CredentialsDialog,
+    InstallRootDialog,
+    RemoveVersionDialog,
+    SteamGuardDialog,
+)
+from core.version_store import user_manifest_ids
 from ui.mods_tab import ModsTabWidget
 from ui.news_tab import NewsTabWidget
 from ui.pages.backups_page import BackupsPage
@@ -73,7 +90,7 @@ from ui.pages.versions_page import VersionsPage
 from ui.profile_dialog import ProfileDialog
 from ui.branding import logo_mark_path
 from ui.theme import COLOR_PANEL, icon_path
-from ui.workers.fs_workers import DeleteVersionWorker, DirectorySizeService
+from ui.workers.fs_workers import DirectorySizeService
 from ui.workers.launch_worker import LaunchFlowWorker
 
 
@@ -103,12 +120,11 @@ class MainWindow(QMainWindow):
         self._settings = settings or AppSettings()
         self._applying_profile = False
         self._versions: list[GameVersion] = []
+        self._builtin_versions: list[GameVersion] = []
         self._pending_password: str | None = None
         self._steam_install = SteamInstallInfo(message=tr("main.game_detecting"))
         self._downloading_root: Path | None = None
-        self._delete_thread: QThread | None = None
-        self._delete_worker: DeleteVersionWorker | None = None
-        self._pending_delete_root: Path | None = None
+        self._last_launch_root: Path | None = None
         self._launch_thread: QThread | None = None
         self._launch_worker: LaunchFlowWorker | None = None
         self._play_launching = False
@@ -191,12 +207,7 @@ class MainWindow(QMainWindow):
                     )
                 )
         top_layout.addWidget(self.brand_logo)
-        self.license_status = QLabel()
-        self.license_status.setWordWrap(True)
-        self.recheck_license_button = QPushButton()
-        self.recheck_license_button.clicked.connect(self._refresh_game_detection)
-        top_layout.addWidget(self.license_status, stretch=1)
-        top_layout.addWidget(self.recheck_license_button)
+        top_layout.addStretch()
 
         self.disk_status = QLabel()
         self.disk_status.setObjectName("StatusMuted")
@@ -296,6 +307,15 @@ class MainWindow(QMainWindow):
         self.log_toggle.toggled.connect(self._on_log_toggled)
         bottom_layout.addWidget(self.log_toggle)
 
+        self.info_button = QPushButton()
+        info_icon = self.style().standardIcon(
+            QStyle.StandardPixmap.SP_MessageBoxInformation
+        )
+        if not info_icon.isNull():
+            self.info_button.setIcon(info_icon)
+        self.info_button.clicked.connect(self._on_versions_info_clicked)
+        bottom_layout.addWidget(self.info_button)
+
         bottom_layout.addStretch()
 
         self.play_button = QPushButton()
@@ -323,8 +343,10 @@ class MainWindow(QMainWindow):
 
         self.versions_page.selection_changed.connect(self._on_version_selection_changed)
         self.versions_page.download_requested.connect(self._on_download_clicked)
-        self.versions_page.delete_requested.connect(self._on_delete_requested)
+        self.versions_page.delete_requested.connect(self._on_remove_requested)
+        self.versions_page.restore_requested.connect(self._on_restore_version_requested)
         self.versions_page.open_folder_requested.connect(self._on_open_version_folder)
+        self.versions_page.add_version_requested.connect(self._on_add_version_requested)
 
         self.profiles_page.create_requested.connect(self._on_profile_create)
         self.profiles_page.edit_requested.connect(self._on_profile_edit)
@@ -335,6 +357,8 @@ class MainWindow(QMainWindow):
         self.backups_page.restore_requested.connect(self._on_config_restore)
 
         self.settings_page.install_root_saved.connect(self._on_settings_saved)
+        self.settings_page.show_hidden_versions_changed.connect(self._reload_versions)
+        self.settings_page.steam_refresh_requested.connect(self._refresh_game_detection)
         self.settings_page.language_changed.connect(self._on_language_changed)
         self.settings_page.ui_reset_requested.connect(self._on_ui_reset_requested)
         self.settings_page.steam_login_forgotten.connect(self._on_steam_login_forgotten)
@@ -402,7 +426,6 @@ class MainWindow(QMainWindow):
             self._settings_nav_item.setText(tr("nav.settings"))
         self._sync_sidebar_layout()
 
-        self.recheck_license_button.setText(tr("main.refresh_detection"))
         self._refresh_download_speed_label()
         self.lbl_version_combo.setText(tr("main.version_label"))
         self.lbl_render_combo.setText(tr("main.render_label"))
@@ -412,6 +435,7 @@ class MainWindow(QMainWindow):
         self.log_toggle.setText(
             tr("main.log_hide") if self.log_panel.isVisible() else tr("main.log_show")
         )
+        self.info_button.setText(tr("versions_info.button"))
         self.play_button.setText(
             tr("main.launching") if self._play_launching else tr("main.play")
         )
@@ -422,7 +446,6 @@ class MainWindow(QMainWindow):
         self.profiles_page.retranslate_ui()
         self.mods_tab.retranslate_ui()
         self.news_tab.retranslate_ui()
-        self._refresh_versions_hint()
         self._refresh_game_detection()
         self._update_profile_status()
         self._refresh_disk_info()
@@ -761,36 +784,39 @@ class MainWindow(QMainWindow):
         )
         summary = summarize_game_presence(self._steam_install, targets)
         has_exe = any(t.executable for t in targets)
-        self.license_status.setText(summary)
-        self.license_status.setObjectName("StatusOk" if has_exe else "StatusMuted")
-        self.license_status.style().unpolish(self.license_status)
-        self.license_status.style().polish(self.license_status)
+        self.settings_page.set_steam_status(summary, has_exe=has_exe)
         self._update_action_buttons()
-
-    def _refresh_versions_hint(self) -> None:
-        path = versions_file_path(self._project_root)
-        self.versions_page.set_hint(
-            tr("main.versions_hint", file=path.name)
-        )
 
     def _reload_versions(self) -> None:
         path = versions_file_path(self._project_root)
         try:
-            self._versions = load_versions(path)
+            show_hidden = self._settings.show_hidden_versions()
+            visible, builtin, hidden = load_catalog_versions(
+                path,
+                db_path=self._settings.db_path(),
+                show_hidden=show_hidden,
+            )
+            self._versions = visible
+            self._builtin_versions = builtin
         except (OSError, ValueError) as exc:
             self._show_error(str(exc))
             self._versions = []
-            self._refresh_versions_hint()
+            self._builtin_versions = []
             return
 
-        self._refresh_versions_hint()
         targets = build_launch_targets(
             self._steam_install, self._install_root(), self._versions
         )
         prev = self.versions_page.selected_target()
         prev_root = self._target_root_key(prev)
         prev_version = self._target_version_name(prev) if prev is not None else None
-        self.versions_page.set_targets(targets)
+        hidden_ids = hidden if show_hidden else set()
+        user_ids = user_manifest_ids(self._settings.db_path())
+        self.versions_page.set_targets(
+            targets,
+            hidden_manifest_ids=hidden_ids,
+            user_manifest_ids=user_ids,
+        )
         self._rebuild_version_combo(targets)
 
         if targets:
@@ -916,6 +942,7 @@ class MainWindow(QMainWindow):
             render_api=render_api,
             launch_args=launch_args,
         )
+        self._last_launch_root = target.root.resolve()
         self._launch_worker.moveToThread(self._launch_thread)
         self._launch_thread.started.connect(self._launch_worker.run)
         self._launch_worker.finished.connect(self._on_launch_finished)
@@ -951,67 +978,116 @@ class MainWindow(QMainWindow):
             )
         elif result.user_message:
             QMessageBox.critical(self, tr("app.title"), result.user_message)
+        if isinstance(result, LaunchFlowResult) and not result.game_still_running:
+            self._last_launch_root = None
         self._update_action_buttons()
 
     def _on_open_version_folder(self, target: LaunchTarget) -> None:
         open_in_file_manager(target.root)
 
-    def _on_delete_requested(self, target: LaunchTarget) -> None:
+    def _on_versions_info_clicked(self) -> None:
+        dialog = VersionsInfoDialog(self)
+        dialog.retranslate_ui()
+        dialog.exec()
+
+    def _on_add_version_requested(self) -> None:
         if self.downloader.is_running():
             QMessageBox.information(
                 self,
-                tr("action.delete"),
-                tr("delete.wait_download"),
+                tr("add_version.dialog_title"),
+                tr("add_version.blocked_download"),
             )
             return
+        dialog = AddVersionDialog(
+            self,
+            project_root=self._project_root,
+            db_path=self._settings.db_path(),
+            username=self._settings.steam_username(),
+        )
+        dialog.retranslate_ui()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._reload_versions()
+            self._refresh_disk_info()
+            self.mods_tab.refresh()
+
+    def _on_remove_requested(self, target: LaunchTarget) -> None:
         if target.version is None:
             return
         version = target.version
-        cached = self._size_service.cached_bytes(target.root)
-        size = (
-            format_bytes(cached)
-            if cached is not None
-            else tr("delete.size_pending")
+        root = target.root.resolve()
+        downloading_root = (
+            self._downloading_root.resolve()
+            if self._downloading_root is not None
+            else None
         )
-        answer = QMessageBox.question(
+        block = removal_blocked(
+            target_root=root,
+            downloading_root=downloading_root,
+            downloader_running=self.downloader.is_running(),
+            last_launch_root=self._last_launch_root,
+        )
+        if block is RemovalBlockReason.DOWNLOADING:
+            QMessageBox.information(
+                self,
+                tr("remove.dialog_title"),
+                tr("remove.blocked_download"),
+            )
+            return
+        if block is RemovalBlockReason.GAME_RUNNING:
+            QMessageBox.information(
+                self,
+                tr("remove.dialog_title"),
+                tr("remove.blocked_game"),
+            )
+            return
+
+        dialog = RemoveVersionDialog(
             self,
-            tr("delete.title"),
-            tr("delete.confirm", path=target.root, size=size),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            version_name=version.name,
+            files_on_disk=target.installed and target.root.is_dir(),
         )
-        if answer != QMessageBox.StandardButton.Yes:
+        dialog.retranslate_ui()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        if self._delete_thread is not None:
+        choice = dialog.choice()
+        if choice not in (RemoveVersionDialog.LIST_ONLY, RemoveVersionDialog.LIST_AND_FILES):
             return
-        self._pending_delete_root = target.root.resolve()
-        self._delete_thread = QThread(self)
-        self._delete_worker = DeleteVersionWorker(self._pending_delete_root)
-        self._delete_worker.moveToThread(self._delete_thread)
-        self._delete_thread.started.connect(self._delete_worker.run)
-        self._delete_worker.finished.connect(self._on_delete_finished)
-        self._delete_worker.finished.connect(self._delete_thread.quit)
-        self._delete_worker.finished.connect(self._delete_worker.deleteLater)
-        self._delete_thread.finished.connect(self._delete_thread.deleteLater)
-        self._delete_thread.finished.connect(self._clear_delete_thread)
-        self._delete_thread.start()
-
-    def _clear_delete_thread(self) -> None:
-        self._delete_thread = None
-        self._delete_worker = None
-
-    def _on_delete_finished(self, ok: bool, message: str) -> None:
-        root = self._pending_delete_root
-        self._pending_delete_root = None
-        if not ok:
-            QMessageBox.critical(self, tr("app.title"), message)
+        scope = (
+            RemoveScope.LIST_ONLY
+            if choice == RemoveVersionDialog.LIST_ONLY
+            else RemoveScope.LIST_AND_FILES
+        )
+        result = remove_version_from_catalog(
+            version,
+            builtin=self._builtin_versions,
+            scope=scope,
+            install_root=self._install_root(),
+            db_path=self._settings.db_path(),
+        )
+        if not result.ok:
+            args = result.message_args or {}
+            QMessageBox.critical(
+                self,
+                tr("app.title"),
+                tr(result.message_key, **args),
+            )
             return
-        if root is not None:
+        if scope == RemoveScope.LIST_AND_FILES:
             self._size_service.invalidate(root)
             self._settings.remove_ui_folder_size(str(root))
         self._refresh_game_detection()
         self._refresh_disk_info()
-        self._append_log(tr("delete.log_ok"))
+
+    def _on_restore_version_requested(self, target: LaunchTarget) -> None:
+        if target.version is None:
+            return
+        self._settings.unhide_version_manifest(target.version.manifest_id)
+        QMessageBox.information(
+            self,
+            tr("app.title"),
+            tr("remove.restored_ok"),
+        )
+        self._reload_versions()
 
     def _run_config_backup(self, label: str) -> bool:
         _ = label
@@ -1201,6 +1277,8 @@ class MainWindow(QMainWindow):
             return
         version = selected.version
         if not self._check_disk_space():
+            return
+        if ensure_depot_downloader_ui(self) is None:
             return
 
         mobile = self._settings.mobile_steam_guard()

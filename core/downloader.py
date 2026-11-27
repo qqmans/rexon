@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from core.console_worker import DownloadWorker
+from core.depot_bootstrap import depot_downloader_exe
 from core.i18n import tr
 from core.install_paths import suggested_install_root
 from core.versions import GameVersion
@@ -86,7 +87,7 @@ class DepotDownloaderService(QObject):
         self._stdout_seen = False
 
     def depot_downloader_path(self) -> Path:
-        return self._project_root / "tools" / "DepotDownloader" / "DepotDownloader.exe"
+        return depot_downloader_exe()
 
     def is_running(self) -> bool:
         if self._worker is not None and self._worker.is_busy():

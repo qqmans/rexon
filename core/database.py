@@ -22,7 +22,46 @@ CREATE TABLE IF NOT EXISTS profiles (
     launch_args TEXT NOT NULL DEFAULT '',
     enabled_mods TEXT NOT NULL DEFAULT '[]'
 );
+
+CREATE TABLE IF NOT EXISTS hidden_versions (
+    manifest_id TEXT PRIMARY KEY NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_versions (
+    name TEXT PRIMARY KEY NOT NULL,
+    date TEXT NOT NULL DEFAULT '',
+    depot_id TEXT NOT NULL,
+    manifest_id TEXT NOT NULL UNIQUE,
+    notes TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    file_count INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT NOT NULL DEFAULT ''
+);
 """
+
+
+def _migrate_user_versions_columns(conn: sqlite3.Connection) -> None:
+    rows = conn.execute("PRAGMA table_info(user_versions)").fetchall()
+    columns = {str(row[1]) for row in rows}
+    if "size_bytes" not in columns:
+        conn.execute(
+            "ALTER TABLE user_versions "
+            "ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0"
+        )
+    if "file_count" not in columns:
+        conn.execute(
+            "ALTER TABLE user_versions "
+            "ADD COLUMN file_count INTEGER NOT NULL DEFAULT 0"
+        )
+    if "added_at" not in columns:
+        conn.execute(
+            "ALTER TABLE user_versions "
+            "ADD COLUMN added_at TEXT NOT NULL DEFAULT ''"
+        )
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    _migrate_user_versions_columns(conn)
 
 
 def init_database(db_path: Path | None = None) -> Path:
@@ -31,6 +70,7 @@ def init_database(db_path: Path | None = None) -> Path:
     with sqlite3.connect(path) as conn:
         conn.executescript(_SCHEMA)
         _migrate_from_qsettings(conn)
+        _migrate_schema(conn)
         conn.commit()
     return path
 
@@ -72,6 +112,7 @@ def db_connection(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         launcher_data_dir().mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    _migrate_schema(conn)
     try:
         yield conn
         conn.commit()

@@ -2,27 +2,95 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
-    QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from core.depot_bootstrap import depot_install_dir
 from core.i18n import LOCALE_EN, LOCALE_RU, tr
 from core.install_paths import suggested_install_root
 from core.settings import AppSettings
 from ui.widgets.community_footer import CommunityFooter
+
+
+def _field_group(caption: QLabel, field: QWidget) -> QWidget:
+    host = QWidget()
+    host.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
+    column = QVBoxLayout(host)
+    column.setContentsMargins(0, 0, 0, 8)
+    column.setSpacing(4)
+    caption.setObjectName("StatusMuted")
+    column.addWidget(caption)
+    column.addWidget(field)
+    return host
+
+
+def _field_with_button(edit: QLineEdit, button: QPushButton) -> QWidget:
+    host = QWidget()
+    host.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Fixed,
+    )
+    row = QHBoxLayout(host)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(8)
+    edit.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Fixed,
+    )
+    edit.setMinimumWidth(0)
+    button.setSizePolicy(
+        QSizePolicy.Policy.Fixed,
+        QSizePolicy.Policy.Fixed,
+    )
+    row.addWidget(edit, stretch=1)
+    row.addWidget(button, stretch=0)
+    return host
+
+
+def _steam_status_row(status: QLabel, button: QPushButton) -> QWidget:
+    host = QWidget()
+    host.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
+    row = QHBoxLayout(host)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(8)
+    status.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+    )
+    status.setMinimumWidth(0)
+    button.setSizePolicy(
+        QSizePolicy.Policy.Fixed,
+        QSizePolicy.Policy.Fixed,
+    )
+    row.addWidget(status, stretch=1)
+    row.addWidget(button, stretch=0)
+    return host
+
+
 class SettingsPage(QWidget):
     install_root_saved = Signal()
+    show_hidden_versions_changed = Signal()
+    steam_refresh_requested = Signal()
     language_changed = Signal(str)
     ui_reset_requested = Signal()
     steam_login_forgotten = Signal(object)
@@ -49,50 +117,95 @@ class SettingsPage(QWidget):
         self.title_label.setFont(font)
         layout.addWidget(self.title_label)
 
-        form = QFormLayout()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget()
+        content.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(12)
 
-        self.username_edit = QLineEdit()
+        self.steam_section_label = QLabel()
+        section_font = self.steam_section_label.font()
+        section_font.setBold(True)
+        self.steam_section_label.setFont(section_font)
+        content_layout.addWidget(self.steam_section_label)
+
+        self.steam_status_label = QLabel()
+        self.steam_status_label.setWordWrap(True)
+        self.steam_refresh_button = QPushButton()
+        self.steam_refresh_button.clicked.connect(self.steam_refresh_requested.emit)
+        content_layout.addWidget(
+            _steam_status_row(self.steam_status_label, self.steam_refresh_button)
+        )
+
         self.lbl_steam_login = QLabel()
-        form.addRow(self.lbl_steam_login, self.username_edit)
+        self.username_edit = QLineEdit()
+        content_layout.addWidget(_field_group(self.lbl_steam_login, self.username_edit))
 
-        path_row = QHBoxLayout()
+        self.lbl_install_root = QLabel()
         self.install_path_edit = QLineEdit()
-        path_row.addWidget(self.install_path_edit)
         self.browse_button = QPushButton()
         self.browse_button.clicked.connect(self._browse_install_root)
-        path_row.addWidget(self.browse_button)
-        self.lbl_install_root = QLabel()
-        form.addRow(self.lbl_install_root, path_row)
+        content_layout.addWidget(
+            _field_group(
+                self.lbl_install_root,
+                _field_with_button(self.install_path_edit, self.browse_button),
+            )
+        )
 
-        game_row = QHBoxLayout()
+        self.lbl_steam_game = QLabel()
         self.steam_game_path_edit = QLineEdit()
-        game_row.addWidget(self.steam_game_path_edit)
         self.browse_game_button = QPushButton()
         self.browse_game_button.clicked.connect(self._browse_steam_game)
-        game_row.addWidget(self.browse_game_button)
-        self.lbl_steam_game = QLabel()
-        form.addRow(self.lbl_steam_game, game_row)
+        content_layout.addWidget(
+            _field_group(
+                self.lbl_steam_game,
+                _field_with_button(self.steam_game_path_edit, self.browse_game_button),
+            )
+        )
 
+        self.lbl_language = QLabel()
         self.language_combo = QComboBox()
         self.language_combo.addItem("", LOCALE_RU)
         self.language_combo.addItem("", LOCALE_EN)
         self.language_combo.currentIndexChanged.connect(self._on_language_changed)
-        self.lbl_language = QLabel()
-        form.addRow(self.lbl_language, self.language_combo)
+        content_layout.addWidget(
+            _field_group(self.lbl_language, self.language_combo)
+        )
 
-        layout.addLayout(form)
+        self.show_hidden_checkbox = QCheckBox()
+        self.show_hidden_checkbox.toggled.connect(self._on_show_hidden_versions)
+        content_layout.addWidget(self.show_hidden_checkbox)
 
         self.depot_title = QLabel()
         self.depot_title.setObjectName("StatusMuted")
-        layout.addWidget(self.depot_title)
+        content_layout.addWidget(self.depot_title)
+
+        self.lbl_depot_path = QLabel()
+        self.depot_path_edit = QLineEdit()
+        self.depot_path_edit.setReadOnly(True)
+        self.depot_redownload_button = QPushButton()
+        self.depot_redownload_button.clicked.connect(self._on_depot_redownload)
+        content_layout.addWidget(
+            _field_group(
+                self.lbl_depot_path,
+                _field_with_button(self.depot_path_edit, self.depot_redownload_button),
+            )
+        )
 
         self.mobile_guard_checkbox = QCheckBox()
         self.mobile_guard_checkbox.toggled.connect(self._on_mobile_guard)
-        layout.addWidget(self.mobile_guard_checkbox)
+        content_layout.addWidget(self.mobile_guard_checkbox)
 
         self.console_window_checkbox = QCheckBox()
         self.console_window_checkbox.toggled.connect(self._on_console_window)
-        layout.addWidget(self.console_window_checkbox)
+        content_layout.addWidget(self.console_window_checkbox)
 
         save_row = QHBoxLayout()
         self.save_button = QPushButton()
@@ -100,40 +213,47 @@ class SettingsPage(QWidget):
         self.save_button.clicked.connect(self._save_path_and_user)
         save_row.addWidget(self.save_button)
         save_row.addStretch()
-        layout.addLayout(save_row)
+        content_layout.addLayout(save_row)
 
         self.forget_steam_button = QPushButton()
         self.forget_steam_button.clicked.connect(self._on_forget_steam)
-        layout.addWidget(self.forget_steam_button)
+        content_layout.addWidget(self.forget_steam_button)
 
         self.reset_ui_button = QPushButton()
         self.reset_ui_button.clicked.connect(self._on_reset_ui)
-        layout.addWidget(self.reset_ui_button)
-
-        layout.addStretch()
+        content_layout.addWidget(self.reset_ui_button)
 
         self.community_footer = CommunityFooter()
-        layout.addWidget(self.community_footer)
+        content_layout.addWidget(self.community_footer)
+        content_layout.addStretch()
+
+        scroll.setWidget(content)
+        layout.addWidget(scroll, stretch=1)
 
         self.retranslate_ui()
         self.reload_from_settings()
 
     def retranslate_ui(self) -> None:
         self.title_label.setText(tr("settings.title"))
+        self.steam_section_label.setText(tr("settings.steam_status_section"))
+        self.steam_refresh_button.setText(tr("main.refresh_detection"))
         self.lbl_steam_login.setText(tr("settings.steam_login"))
         self.username_edit.setPlaceholderText(tr("settings.steam_login_ph"))
         self.lbl_install_root.setText(tr("settings.install_root"))
-        self.browse_button.setText(tr("settings.browse"))
         self.lbl_steam_game.setText(tr("settings.steam_game_path"))
+        self.lbl_language.setText(tr("settings.language"))
+        self.show_hidden_checkbox.setText(tr("settings.show_hidden_versions"))
+        self.browse_button.setText(tr("settings.browse"))
         self.steam_game_path_edit.setPlaceholderText(tr("settings.steam_game_path_ph"))
         self.browse_game_button.setText(tr("settings.browse_game"))
-        self.lbl_language.setText(tr("settings.language"))
         idx = self.language_combo.currentIndex()
         self.language_combo.setItemText(0, tr("settings.lang.ru"))
         self.language_combo.setItemText(1, tr("settings.lang.en"))
         if idx >= 0:
             self.language_combo.setCurrentIndex(idx)
         self.depot_title.setText(tr("settings.depot_section"))
+        self.lbl_depot_path.setText(tr("settings.depot_path"))
+        self.depot_redownload_button.setText(tr("settings.depot_redownload"))
         self.mobile_guard_checkbox.setText(tr("settings.mobile_guard"))
         self.console_window_checkbox.setText(tr("settings.console_window"))
         self.save_button.setText(tr("settings.save"))
@@ -151,7 +271,25 @@ class SettingsPage(QWidget):
             self.language_combo.setCurrentIndex(lang_index)
         self.mobile_guard_checkbox.setChecked(self._settings.mobile_steam_guard())
         self.console_window_checkbox.setChecked(self._settings.download_console_window())
+        self.show_hidden_checkbox.setChecked(self._settings.show_hidden_versions())
+        self._refresh_depot_path()
         self._loading = False
+
+    def _refresh_depot_path(self) -> None:
+        self.depot_path_edit.setText(str(depot_install_dir()))
+
+    def _on_depot_redownload(self) -> None:
+        from ui.depot_bootstrap_dialog import ensure_depot_downloader_ui
+
+        ensure_depot_downloader_ui(self, force=True)
+        self._refresh_depot_path()
+
+    def set_steam_status(self, text: str, *, has_exe: bool) -> None:
+        self.steam_status_label.setText(text)
+        name = "StatusOk" if has_exe else "StatusMuted"
+        self.steam_status_label.setObjectName(name)
+        self.steam_status_label.style().unpolish(self.steam_status_label)
+        self.steam_status_label.style().polish(self.steam_status_label)
 
     def set_download_options_enabled(self, enabled: bool) -> None:
         self.mobile_guard_checkbox.setEnabled(enabled)
@@ -210,6 +348,12 @@ class SettingsPage(QWidget):
         if self._loading:
             return
         self._settings.set_download_console_window(checked)
+
+    def _on_show_hidden_versions(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self._settings.set_show_hidden_versions(checked)
+        self.show_hidden_versions_changed.emit()
 
     def _on_forget_steam(self) -> None:
         answer = QMessageBox.question(

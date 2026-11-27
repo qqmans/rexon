@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+
+from core.i18n import tr
 
 from core.game_detect import LaunchTarget
 from ui.widgets.version_card import VersionCard
@@ -17,7 +19,9 @@ class VersionsPage(QWidget):
     selection_changed = Signal(object)
     download_requested = Signal(object)
     delete_requested = Signal(object)
+    restore_requested = Signal(object)
     open_folder_requested = Signal(object)
+    add_version_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -27,10 +31,12 @@ class VersionsPage(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        self.hint_label = QLabel()
-        self.hint_label.setWordWrap(True)
-        self.hint_label.setObjectName("StatusMuted")
-        layout.addWidget(self.hint_label)
+        header = QHBoxLayout()
+        header.addStretch()
+        self.add_version_button = QPushButton()
+        self.add_version_button.clicked.connect(self.add_version_requested.emit)
+        header.addWidget(self.add_version_button)
+        layout.addLayout(header)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -47,14 +53,20 @@ class VersionsPage(QWidget):
         self.auth_status_label.hide()
         layout.addWidget(self.auth_status_label)
 
-    def set_hint(self, text: str) -> None:
-        self.hint_label.setText(text)
-
     def retranslate_ui(self) -> None:
+        self.add_version_button.setText(tr("versions.add_version"))
         for card in self._cards.values():
             card.retranslate_ui()
 
-    def set_targets(self, targets: list[LaunchTarget]) -> None:
+    def set_targets(
+        self,
+        targets: list[LaunchTarget],
+        *,
+        hidden_manifest_ids: set[str] | None = None,
+        user_manifest_ids: set[str] | None = None,
+    ) -> None:
+        hidden = hidden_manifest_ids or set()
+        user_manifests = user_manifest_ids or set()
         while self._cards_layout.count() > 1:
             item = self._cards_layout.takeAt(0)
             if item is None:
@@ -72,7 +84,18 @@ class VersionsPage(QWidget):
             card.clicked.connect(self._on_card_clicked)
             card.download_clicked.connect(self._on_download_clicked)
             card.delete_clicked.connect(self._on_delete_clicked)
+            card.restore_clicked.connect(self._on_restore_clicked)
             card.open_folder_clicked.connect(self._on_open_folder_clicked)
+            if (
+                target.version is not None
+                and target.version.manifest_id in hidden
+            ):
+                card.set_hidden_listing(True)
+            if (
+                target.version is not None
+                and target.version.manifest_id in user_manifests
+            ):
+                card.set_user_added(True)
             self._cards_layout.insertWidget(self._cards_layout.count() - 1, card)
 
     def select_target(self, target: LaunchTarget | None) -> None:
@@ -100,6 +123,9 @@ class VersionsPage(QWidget):
 
     def _on_delete_clicked(self, target: LaunchTarget) -> None:
         self.delete_requested.emit(target)
+
+    def _on_restore_clicked(self, target: LaunchTarget) -> None:
+        self.restore_requested.emit(target)
 
     def _on_open_folder_clicked(self, target: LaunchTarget) -> None:
         self.open_folder_requested.emit(target)
@@ -169,9 +195,10 @@ class VersionsPage(QWidget):
             card.refresh_state()
 
     def set_interactive(self, *, downloading: bool) -> None:
+        self.add_version_button.setEnabled(not downloading)
         for card in self._cards.values():
             is_depot = card.target().kind == "depot"
             card.download_button.setEnabled(not downloading and is_depot)
-            card.delete_button.setEnabled(
-                not downloading and is_depot and card.target().installed
-            )
+            card.remove_button.setEnabled(not downloading and is_depot)
+            if hasattr(card, "restore_button"):
+                card.restore_button.setEnabled(not downloading and is_depot)

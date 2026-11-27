@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.0
+
+- DepotDownloader 3.4.0 is no longer bundled: Rexon downloads it from the official GitHub release on first use, verifies SHA-256, and installs it under `%APPDATA%\RoNLauncher\tools\DepotDownloader\`.
+- Settings: show DepotDownloader path and **Re-download**.
+- User-added depot versions (manifest check), remove/hide versions, settings layout and version list polish.
+
 ## v1.0.0 — first public release
 
 - Version list from `versions.json`; download via DepotDownloader with integrated log or optional console window.
