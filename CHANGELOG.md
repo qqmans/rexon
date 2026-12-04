@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.0
+
+- Check for Rexon updates on startup (GitHub Releases); banner when a newer tag is available.
+- Optional Discord Rich Presence while the game is running (settings toggle).
+- News tab removed from the UI (Steam news code remains in the repo but is not loaded).
+- Community block (free launcher notice, Discord, GitHub repo link) in the sidebar footer, not in Settings.
+- Startup: cancelling the versions-folder dialog exits without game detection, disk scans, or update check; cleaner shutdown (Discord presence, workers).
+- Add-version manifest probe: cooperative cancel kills DepotDownloader; stdout drained to avoid pipe deadlock.
+- Copy and i18n polish (RU/EN); assorted stability fixes from v1.1.x.
+
 ## v1.1.0
 
 - DepotDownloader 3.4.0 is no longer bundled: Rexon downloads it from the official GitHub release on first use, verifies SHA-256, and installs it under `%APPDATA%\RoNLauncher\tools\DepotDownloader\`.
