@@ -1,10 +1,12 @@
 # Rexon | Ready or Not Launcher
 
-Rexon is a free, independent launcher for Ready or Not that lets you download older game versions, manage mods and switch between different installations without the hassle of doing everything manually.
+Rexon is a free, independent launcher for Ready or Not for downloading older game versions, managing mods, and switching between installations.
 
 Built by a player, for the community.
 
 **[Join the Discord community](https://discord.gg/JX9r46VEEq)**
+
+*If Rexon is useful to you, a ⭐ on the repo helps others find it.*
 
 ## Features
 
@@ -15,7 +17,6 @@ Built by a player, for the community.
 - Create custom game profiles.
 - Back up and restore game configuration files.
 - Track download progress and disk usage.
-- Read official Ready or Not news.
 - English and Russian language support.
 
 ## Screenshots
@@ -62,7 +63,7 @@ Never share your Steam credentials or authentication files with anyone.
 
 ## Running from source
 
-**Requirements:** Windows, Python 3.12+ and DepotDownloader.
+**Requirements:** Windows and Python 3.12+.
 
 1. Clone or download this repository.
 2. Install the dependencies:
@@ -71,8 +72,7 @@ Never share your Steam credentials or authentication files with anyone.
 pip install -r requirements.txt
 ```
 
-3. Place `DepotDownloader.exe` in `tools/DepotDownloader/`.
-4. Run the launcher:
+3. Run the launcher (DepotDownloader is downloaded on first depot download):
 
 ```bash
 python main.py
@@ -86,14 +86,14 @@ If you encounter a bug, need help or have an idea for a new feature, visit the D
 
 ## Credits
 
-- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) (GPL-2.0) — on first use Rexon downloads it from the [official GitHub release](https://github.com/SteamRE/DepotDownloader/releases) (pinned version, checksum verified) into `%APPDATA%\RoNLauncher\tools\DepotDownloader\`; it is not bundled in Rexon archives or this repository.
+- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) (GPL-2.0): on first depot download Rexon fetches it from the [official GitHub release](https://github.com/SteamRE/DepotDownloader/releases) (pinned version, checksum verified) into `%APPDATA%\RoNLauncher\tools\DepotDownloader\`. It is not bundled in Rexon archives or this repository.
 - [PySide6](https://doc.qt.io/qtforpython/)
 
 ## Disclaimer
 
 Rexon is an unofficial, independent and non-commercial project. It is not affiliated with or endorsed by VOID Interactive or Valve Corporation. Ready or Not is a trademark of its respective owners.
 
-Rexon does not distribute game files. All downloads come from Steam through your own account. Please support the developers by purchasing the game.
+Rexon does not distribute game files. All downloads come from Steam through your own account. Buy the game to support the developers.
 
 ## License
 

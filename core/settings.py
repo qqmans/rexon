@@ -158,6 +158,24 @@ class AppSettings:
         with db_connection(self._path()) as conn:
             set_setting(conn, "download_console_window", "1" if enabled else "0")
 
+    def discord_rich_presence(self) -> bool:
+        with db_connection(self._path()) as conn:
+            raw = get_setting(conn, "discord_rich_presence", None)
+        return _read_bool(raw, default=True)
+
+    def set_discord_rich_presence(self, enabled: bool) -> None:
+        with db_connection(self._path()) as conn:
+            set_setting(conn, "discord_rich_presence", "1" if enabled else "0")
+
+    def check_updates_on_startup(self) -> bool:
+        with db_connection(self._path()) as conn:
+            raw = get_setting(conn, "check_updates_on_startup", None)
+        return _read_bool(raw, default=True)
+
+    def set_check_updates_on_startup(self, enabled: bool) -> None:
+        with db_connection(self._path()) as conn:
+            set_setting(conn, "check_updates_on_startup", "1" if enabled else "0")
+
     def active_profile_id(self) -> int | None:
         with db_connection(self._path()) as conn:
             raw = get_setting(conn, "active_profile_id", "")

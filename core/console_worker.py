@@ -161,8 +161,9 @@ class DownloadWorker(QThread):
                 code = self._proc.wait()
                 if pump.is_alive():
                     pump.join(timeout=2.0)
-        except OSError:
+        except Exception as exc:
             code = -1
+            self.output_line.emit(str(exc))
         finally:
             if pump is not None and pump.is_alive():
                 pump.join(timeout=1.0)

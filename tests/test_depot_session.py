@@ -18,7 +18,7 @@ def test_removes_isolated_account_config_only(
     )
     depot_iso.mkdir(parents=True)
     account = depot_iso / "account.config"
-    account.write_text("saved", encoding="utf-8")
+    account.write_text("LoginTokens", encoding="utf-8")
     other_iso = local / "IsolatedStorage" / "x" / "OtherApp" / "other.dat"
     other_iso.parent.mkdir(parents=True)
     other_iso.write_text("keep", encoding="utf-8")
@@ -30,7 +30,7 @@ def test_removes_isolated_account_config_only(
     removed = clear_depot_downloader_sessions(project_root=tmp_path)
 
     assert str(account.resolve()) in removed
-    assert str(spare_config.resolve()) in removed
+    assert str(spare_config.resolve()) not in removed
     assert not account.exists()
-    assert not spare_config.exists()
+    assert spare_config.exists()
     assert other_iso.exists()

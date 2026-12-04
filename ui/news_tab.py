@@ -123,6 +123,13 @@ class NewsTabWidget(QWidget):
         self._thread.finished.connect(self._cleanup_thread)
         self._thread.start()
 
+    def shutdown(self, timeout_ms: int = 30_000) -> None:
+        if self._thread is None:
+            return
+        if self._thread.isRunning():
+            self._thread.quit()
+            self._thread.wait(timeout_ms)
+
     def _cleanup_thread(self) -> None:
         if self._worker is not None:
             self._worker.deleteLater()

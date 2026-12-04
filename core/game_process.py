@@ -15,6 +15,8 @@ def _windows_process_images() -> set[str]:
         ["tasklist", "/FO", "CSV", "/NH"],
         capture_output=True,
         text=True,
+        encoding="oem",
+        errors="replace",
         check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )

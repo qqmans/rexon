@@ -84,6 +84,7 @@ QFrame#SettingsCommunityFooter {
     background-color: #1E2128;
     border: 1px solid #E5A00D;
     border-radius: 8px;
+    margin: 8px;
 }
 
 QLabel#CommunityFooterAccent {
@@ -91,6 +92,7 @@ QLabel#CommunityFooterAccent {
     font-weight: bold;
 }
 
+QPushButton#CommunityLinkButton,
 QPushButton#DiscordLinkButton {
     background: transparent;
     border: none;
@@ -98,10 +100,12 @@ QPushButton#DiscordLinkButton {
     padding: 4px;
 }
 
+QPushButton#CommunityLinkButton:hover,
 QPushButton#DiscordLinkButton:hover {
     background-color: #262A33;
 }
 
+QPushButton#CommunityLinkButton:pressed,
 QPushButton#DiscordLinkButton:pressed {
     background-color: #2C313A;
 }

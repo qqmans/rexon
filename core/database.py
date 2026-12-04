@@ -67,11 +67,14 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
 def init_database(db_path: Path | None = None) -> Path:
     path = db_path or launcher_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as conn:
+    conn = sqlite3.connect(path)
+    try:
         conn.executescript(_SCHEMA)
         _migrate_from_qsettings(conn)
         _migrate_schema(conn)
         conn.commit()
+    finally:
+        conn.close()
     return path
 
 
@@ -112,7 +115,6 @@ def db_connection(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         launcher_data_dir().mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    _migrate_schema(conn)
     try:
         yield conn
         conn.commit()

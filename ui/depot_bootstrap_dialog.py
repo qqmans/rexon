@@ -29,6 +29,7 @@ class DepotBootstrapDialog(QDialog):
         self._force = force
         self._thread: DepotBootstrapThread | None = None
         self._result: Path | None = None
+        self._user_cancelled = False
 
         layout = QVBoxLayout(self)
         self._status = QLabel()
@@ -94,6 +95,8 @@ class DepotBootstrapDialog(QDialog):
         self._progress.setRange(0, 1)
         self._progress.setValue(0)
         if isinstance(error, DepotBootstrapError):
+            if error.message_key == "depot_bootstrap.cancelled":
+                return
             args = error.message_args or {}
             message = tr(error.message_key, **args)
         else:
@@ -104,16 +107,20 @@ class DepotBootstrapDialog(QDialog):
     def _clear_thread(self) -> None:
         self._thread = None
 
+    def _stop_thread(self) -> None:
+        thread = self._thread
+        if thread is None or not thread.isRunning():
+            return
+        self._user_cancelled = True
+        thread.request_cancel()
+        thread.wait()
+
     def reject(self) -> None:
-        if self._thread is not None and self._thread.isRunning():
-            self._thread.terminate()
-            self._thread.wait(2000)
+        self._stop_thread()
         super().reject()
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        if self._thread is not None and self._thread.isRunning():
-            self._thread.terminate()
-            self._thread.wait(2000)
+        self._stop_thread()
         super().closeEvent(event)
 
 

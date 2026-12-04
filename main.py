@@ -27,6 +27,9 @@ def main() -> int:
         app.setWindowIcon(window_icon)
 
     window = MainWindow(project_root, settings=settings, app=app)
+    if window.startup_cancelled:
+        window.finalize_shutdown(save_ui=False)
+        return 0
     if not window_icon.isNull():
         window.setWindowIcon(window_icon)
     window.show()

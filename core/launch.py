@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterable
@@ -10,6 +12,72 @@ from core.i18n import tr
 from core.render_api import normalize_render_api, render_launch_flag
 from core.settings import GAME_EXECUTABLE_NAME
 from core.steam_license import READY_OR_NOT_APP_ID, SteamLicenseStatus, find_steam_root
+
+_STEAM_APPID_FILENAME = "steam_appid.txt"
+_STEAM_APPID_BACKUP_SUFFIX = ".rexon-orig"
+
+
+def _steam_appid_target_dirs(version_root: Path, executable: Path) -> list[Path]:
+    roots: list[Path] = [executable.parent, version_root]
+    binaries = version_root / "ReadyOrNot" / "Binaries" / "Win64"
+    if binaries.is_dir():
+        for shipping in binaries.glob("*-Win64-Shipping.exe"):
+            if shipping.is_file():
+                roots.append(shipping.parent)
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for item in roots:
+        resolved = item.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        unique.append(resolved)
+    return unique
+
+
+def prepare_standalone_steam_env(version_root: Path, executable: Path) -> list[str]:
+    expected = READY_OR_NOT_APP_ID.strip()
+    logs: list[str] = []
+    for directory in _steam_appid_target_dirs(version_root, executable):
+        path = directory / _STEAM_APPID_FILENAME
+        try:
+            if path.is_file():
+                existing = path.read_text(encoding="utf-8", errors="replace").strip()
+                if existing == expected:
+                    logs.append(tr("launch.steam_appid_unchanged", path=path))
+                    continue
+                backup = path.parent / f"{path.name}{_STEAM_APPID_BACKUP_SUFFIX}"
+                if not backup.is_file():
+                    shutil.copy2(path, backup)
+                    logs.append(
+                        tr(
+                            "launch.steam_appid_backed_up",
+                            path=path,
+                            backup=backup,
+                        )
+                    )
+            path.write_text(f"{expected}\n", encoding="utf-8")
+            logs.append(tr("launch.steam_appid_written", path=path))
+        except OSError as exc:
+            logs.append(
+                tr("launch.steam_appid_failed", path=path, error=str(exc)),
+            )
+    return logs
+
+
+def format_depot_launch_command(
+    executable: Path,
+    render_api: str,
+    launch_args: str = "",
+    enabled_mods: Iterable[str] = (),
+) -> tuple[list[str], Path]:
+    flag = render_launch_flag(normalize_render_api(render_api))
+    command = [
+        str(executable),
+        flag,
+        *_extra_command_parts(launch_args, enabled_mods),
+    ]
+    return command, executable.parent
 
 
 def find_game_executable(
@@ -33,10 +101,10 @@ def find_game_executable(
 def _steam_executable(steam_root: Path | None) -> Path:
     root = steam_root or find_steam_root()
     if root is None:
-        raise FileNotFoundError("Steam не найден на этом компьютере.")
+        raise FileNotFoundError(tr("launch.steam_not_found"))
     exe = root / "steam.exe"
     if not exe.is_file():
-        raise FileNotFoundError(f"steam.exe не найден: {exe}")
+        raise FileNotFoundError(tr("launch.steam_exe_missing", path=exe))
     return exe
 
 
@@ -98,16 +166,13 @@ def launch_steam_build(
     exe = resolve_steam_executable(install_info)
     if exe is not None:
         launch_game(exe, render_api, launch_args, enabled_mods)
-        return (
-            f"Ready or Not (Steam): {flag} — без окон выбора Steam "
-            "(нужен запущенный клиент Steam)."
-        )
+        return tr("launch.steam_exe_launched", flag=flag)
 
     message = launch_steam_app(
         steam_root=install_info.steam_root,
         render_api=None,
     )
-    return f"{message} — на диске нет установки, выбери DX в Steam."
+    return tr("launch.steam_applaunch_no_install", message=message)
 
 
 def launch_game(
@@ -115,22 +180,26 @@ def launch_game(
     render_api: str = "dx12",
     launch_args: str = "",
     enabled_mods: Iterable[str] = (),
+    extra_env: dict[str, str] | None = None,
 ) -> None:
     if not executable.is_file():
         raise FileNotFoundError(tr("launch.exe_not_found", path=executable))
 
-    flag = render_launch_flag(normalize_render_api(render_api))
-    command = [
-        str(executable),
-        flag,
-        *_extra_command_parts(launch_args, enabled_mods),
-    ]
-    cwd = str(executable.parent)
+    command, cwd_path = format_depot_launch_command(
+        executable,
+        render_api,
+        launch_args,
+        enabled_mods,
+    )
+    cwd = str(cwd_path)
+    popen_kwargs: dict[str, object] = {"cwd": cwd}
+    if extra_env:
+        popen_kwargs["env"] = {**os.environ, **extra_env}
     if sys.platform == "win32":
         subprocess.Popen(
             command,
-            cwd=cwd,
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            **popen_kwargs,
         )
         return
-    subprocess.Popen(command, cwd=cwd, start_new_session=True)
+    subprocess.Popen(command, start_new_session=True, **popen_kwargs)

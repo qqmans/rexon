@@ -32,6 +32,8 @@ from core.manifest_probe import (
 from ui.depot_bootstrap_dialog import ensure_depot_downloader_ui
 from ui.workers.manifest_probe_worker import ManifestProbeThread
 
+_PROBE_THREAD_WAIT_MS = 5_000
+
 
 class AddVersionDialog(QDialog):
     def __init__(
@@ -144,7 +146,12 @@ class AddVersionDialog(QDialog):
             return None
         name = validate_version_name(self.name_edit.text())
         if name is None:
-            QMessageBox.warning(self, tr("app.title"), tr("add_version.name_required"))
+            key = (
+                "add_version.name_required"
+                if not self.name_edit.text().strip()
+                else "add_version.invalid_version_name"
+            )
+            QMessageBox.warning(self, tr("app.title"), tr(key))
             return None
         if not self._username:
             QMessageBox.warning(self, tr("app.title"), tr("add_version.username_required"))
@@ -232,11 +239,13 @@ class AddVersionDialog(QDialog):
         )
 
     def _finish_probe_thread(self) -> None:
-        if self._probe_thread is None:
+        thread = self._probe_thread
+        if thread is None:
             return
-        if self._probe_thread.isRunning():
-            self._probe_thread.wait(30_000)
         self._probe_thread = None
+        if thread.isRunning():
+            thread.cancel()
+            thread.wait(_PROBE_THREAD_WAIT_MS)
 
     def _on_save_clicked(self) -> None:
         parsed = self._validate_form(for_save=True)

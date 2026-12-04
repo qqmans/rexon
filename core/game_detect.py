@@ -91,11 +91,14 @@ def build_launch_targets(
     targets: list[LaunchTarget] = []
 
     steam_exe = resolve_steam_executable(install_info)
-    steam_dir = (
-        install_info.steam_game_dir
-        or (steam_exe.parent if steam_exe else None)
-        or Path(".")
+    steam_game_dir = install_info.steam_game_dir
+    if steam_game_dir is None and steam_exe is not None:
+        steam_game_dir = steam_exe.parent
+    steam_installed = (
+        steam_exe is not None
+        or (steam_game_dir is not None and steam_game_dir.is_dir())
     )
+    steam_dir = steam_game_dir or install_root
     targets.append(
         LaunchTarget(
             kind="steam",
@@ -103,7 +106,7 @@ def build_launch_targets(
             root=steam_dir,
             executable=steam_exe,
             version=None,
-            installed=steam_exe is not None or steam_dir.is_dir(),
+            installed=steam_installed,
         )
     )
 
@@ -154,31 +157,34 @@ def format_target_notes(
     *,
     size_bytes: int | None = None,
 ) -> str:
-    lines = [f"Тип: {'Steam (основная)' if target.kind == 'steam' else 'Depot-версия'}"]
-    lines.append(f"Папка: {target.root}")
+    kind_key = (
+        "game.notes_kind_steam"
+        if target.kind == "steam"
+        else "game.notes_kind_depot"
+    )
+    lines = [tr(kind_key), tr("game.notes_folder", path=target.root)]
     if target.kind == "steam":
         if target.executable is not None:
-            lines.append(
-                "Запуск: exe из Steam-библиотеки + один флаг -dx11/-dx12 "
-                "(без диалогов Steam; клиент Steam должен быть открыт)."
-            )
-            lines.append(f"Файлы: {target.executable}")
+            lines.append(tr("game.notes_steam_exe_launch"))
+            lines.append(tr("game.notes_files", path=target.executable))
         else:
-            lines.append(f"Запуск: steam -applaunch {READY_OR_NOT_APP_ID} (игра не установлена).")
+            lines.append(
+                tr("game.notes_steam_applaunch", app_id=READY_OR_NOT_APP_ID)
+            )
     elif target.executable is not None:
-        lines.append(f"Запуск: {target.executable}")
-        lines.append("Старт напрямую (depot-версия).")
+        lines.append(tr("game.notes_depot_launch", path=target.executable))
+        lines.append(tr("game.notes_depot_direct"))
     elif target.installed:
-        lines.append("Папка есть, ReadyOrNot.exe не найден.")
+        lines.append(tr("game.notes_folder_no_exe"))
     else:
-        lines.append("Не установлено.")
+        lines.append(tr("game.notes_not_installed"))
     if target.version is not None:
         lines.append(tr("game.manifest_line", manifest_id=target.version.manifest_id))
         if target.version.notes:
             lines.append(target.version.notes)
         if target.installed:
             if size_bytes is not None:
-                lines.append(f"Размер: {format_bytes(size_bytes)}")
+                lines.append(tr("game.notes_size", size=format_bytes(size_bytes)))
             else:
-                lines.append("Размер: вычисляется…")
+                lines.append(tr("game.notes_size_pending"))
     return "\n".join(lines)

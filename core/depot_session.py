@@ -23,6 +23,19 @@ def _remove_isolated_depot_account_configs(local_app_data: Path) -> list[str]:
             continue
         if config_path.name.casefold() != _ACCOUNT_CONFIG_NAME:
             continue
+        path_text = str(config_path).casefold()
+        belongs = "depotdownloader" in path_text
+        if not belongs:
+            try:
+                content = config_path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                content = ""
+            belongs = any(
+                marker in content
+                for marker in ("LoginTokens", "SentryData", "ContentServerPenalty")
+            )
+        if not belongs:
+            continue
         try:
             config_path.unlink()
         except OSError:

@@ -14,7 +14,7 @@ DEFAULT_WINDOW_HEIGHT = 840
 DEFAULT_SIDEBAR_PAGE = "versions"
 
 VALID_SIDEBAR_PAGES = frozenset(
-    {"versions", "mods", "profiles", "news", "backups", "settings"}
+    {"versions", "mods", "profiles", "backups", "settings"}
 )
 
 

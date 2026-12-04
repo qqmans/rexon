@@ -145,7 +145,7 @@ class ModsTabWidget(QWidget):
 
     def refresh(self) -> None:
         target = self._selected_target()
-        if target is None:
+        if target is None or (target.kind == "steam" and not target.installed):
             self.version_label.setText(tr("mods.no_selection"))
             self._mod_paths = None
             self.mods_hint.clear()
@@ -263,6 +263,13 @@ class ModsTabWidget(QWidget):
         self._worker.finished.connect(self._thread.quit)
         self._thread.finished.connect(self._cleanup_install_thread)
         self._thread.start()
+
+    def shutdown(self, timeout_ms: int = 30_000) -> None:
+        if self._thread is None:
+            return
+        if self._thread.isRunning():
+            self._thread.quit()
+            self._thread.wait(timeout_ms)
 
     def _cleanup_install_thread(self) -> None:
         if self._worker is not None:

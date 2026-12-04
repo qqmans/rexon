@@ -7,7 +7,13 @@ from core.config_backup import MAX_BACKUPS, create_backup, prune_backups
 from core.game_process import is_ready_or_not_running
 from core.game_detect import LaunchTarget
 from core.i18n import tr
-from core.launch import launch_game, launch_steam_build
+from core.launch import (
+    format_depot_launch_command,
+    launch_game,
+    launch_steam_build,
+    prepare_standalone_steam_env,
+)
+from core.steam_license import READY_OR_NOT_APP_ID
 from core.mod_paks import VersionModPaths, sync_enabled_mods
 from core.steam_license import SteamLicenseStatus
 
@@ -99,10 +105,28 @@ def execute_launch(
                 missing_executable=True,
             )
 
+        logs.extend(prepare_standalone_steam_env(target.root, target.executable))
+        command, cwd = format_depot_launch_command(
+            target.executable,
+            render_api,
+            launch_args=launch_args,
+        )
+        logs.append(
+            tr(
+                "launch.command_line",
+                command=" ".join(command),
+                cwd=cwd,
+            )
+        )
+        extra_env = {
+            "SteamAppId": READY_OR_NOT_APP_ID,
+            "SteamGameId": READY_OR_NOT_APP_ID,
+        }
         launch_game(
             target.executable,
             render_api=render_api,
             launch_args=launch_args,
+            extra_env=extra_env,
         )
         logs.append(tr("launch.started_exe", exe=target.executable))
         return LaunchFlowResult(ok=True, log_lines=tuple(logs))

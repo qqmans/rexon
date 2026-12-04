@@ -25,7 +25,10 @@ def test_depot_downloader_path(project_root: Path) -> None:
     assert svc.depot_downloader_path() == depot_downloader_exe()
 
 
-def test_start_fails_without_exe(qapp, tmp_path: Path, sample_version: GameVersion) -> None:
+def test_start_fails_without_exe(
+    qapp, tmp_path: Path, sample_version: GameVersion, monkeypatch
+) -> None:
+    monkeypatch.setenv("RON_LAUNCHER_DATA", str(tmp_path / "launcher_data"))
     svc = DepotDownloaderService(tmp_path)
     errors: list[str] = []
     svc.error.connect(errors.append)

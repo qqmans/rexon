@@ -5,8 +5,8 @@ import time
 from enum import Enum, auto
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QSize, QThread, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette, QPixmap
+from PySide6.QtCore import QEvent, Qt, QSize, QThread, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -47,7 +47,14 @@ from core.installs import (
     format_bytes,
     version_directory,
 )
+from core.discord_presence import (
+    DiscordPresenceLogBridge,
+    attach_discord_log_bridge,
+    configure_presence,
+    notify_game_launched,
+)
 from core.launch_flow import LaunchFlowResult
+from core.update_check import UpdateCheckResult
 from core.mod_paks import VersionModPaths, open_in_file_manager
 from core.profiles import STEAM_VERSION_KEY, Profile
 from core.render_api import DEFAULT_RENDER_API
@@ -80,18 +87,18 @@ from ui.dialogs import (
 )
 from core.version_store import user_manifest_ids
 from ui.mods_tab import ModsTabWidget
-from ui.news_tab import NewsTabWidget
 from ui.pages.backups_page import BackupsPage
 from ui.pages.mods_page import ModsPage
-from ui.pages.news_page import NewsPage
 from ui.pages.profiles_page import ProfilesPage
 from ui.pages.settings_page import SettingsPage
 from ui.pages.versions_page import VersionsPage
 from ui.profile_dialog import ProfileDialog
 from ui.branding import logo_mark_path
+from ui.widgets.community_footer import CommunityFooter
 from ui.theme import COLOR_PANEL, icon_path
 from ui.workers.fs_workers import DirectorySizeService
 from ui.workers.launch_worker import LaunchFlowWorker
+from ui.workers.update_check_worker import UpdateCheckThread
 
 
 _SIDEBAR_WIDTH = 200
@@ -121,17 +128,32 @@ class MainWindow(QMainWindow):
         self._applying_profile = False
         self._versions: list[GameVersion] = []
         self._builtin_versions: list[GameVersion] = []
-        self._pending_password: str | None = None
+        self.startup_cancelled = False
+        self._shutting_down = False
+        self._shutdown_done = False
         self._steam_install = SteamInstallInfo(message=tr("main.game_detecting"))
         self._downloading_root: Path | None = None
         self._last_launch_root: Path | None = None
         self._launch_thread: QThread | None = None
         self._launch_worker: LaunchFlowWorker | None = None
+        self._update_thread: UpdateCheckThread | None = None
+        self._update_html_url = ""
+        self._update_latest_tag = ""
         self._play_launching = False
+        self._presence_launch_version: str | None = None
         self._restoring_ui = False
+        configure_presence(enabled=self._settings.discord_rich_presence())
+        self._discord_presence_log = DiscordPresenceLogBridge(self)
+        self._discord_presence_log.message.connect(self._append_log)
+        attach_discord_log_bridge(self._discord_presence_log)
         self._download_bottom_wait = _DownloadBottomWait.NONE
         self._download_wait_since: float | None = None
         self._download_integrated_ui = True
+
+        self._geometry_save_timer = QTimer(self)
+        self._geometry_save_timer.setSingleShot(True)
+        self._geometry_save_timer.setInterval(500)
+        self._geometry_save_timer.timeout.connect(self._save_window_geometry)
 
         self._size_service = DirectorySizeService()
         self._size_service.size_ready.connect(self._on_dir_size_ready)
@@ -160,12 +182,10 @@ class MainWindow(QMainWindow):
         panel.setColor(QPalette.ColorRole.Window, QColor(COLOR_PANEL))
         viewport.setPalette(panel)
         viewport.setAutoFillBackground(True)
-        self.sidebar.setFixedWidth(_SIDEBAR_WIDTH)
         self._nav_items = [
             ("versions", "nav.versions"),
             ("mods", "nav.mods"),
             ("profiles", "nav.profiles"),
-            ("news", "nav.news"),
             ("backups", "nav.backups"),
         ]
         for key, label_key in self._nav_items:
@@ -180,7 +200,16 @@ class MainWindow(QMainWindow):
         self.sidebar.addItem(self._settings_nav_item)
         self._sync_sidebar_layout()
         self.sidebar.currentRowChanged.connect(self._on_nav_changed)
-        root.addWidget(self.sidebar)
+
+        self.community_footer = CommunityFooter(compact=True)
+        sidebar_column = QWidget()
+        sidebar_column.setFixedWidth(_SIDEBAR_WIDTH)
+        sidebar_layout = QVBoxLayout(sidebar_column)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.setSpacing(0)
+        sidebar_layout.addWidget(self.sidebar, stretch=1)
+        sidebar_layout.addWidget(self.community_footer)
+        root.addWidget(sidebar_column)
 
         main_col = QVBoxLayout()
         main_col.setContentsMargins(0, 0, 0, 0)
@@ -207,6 +236,21 @@ class MainWindow(QMainWindow):
                     )
                 )
         top_layout.addWidget(self.brand_logo)
+
+        self.update_banner = QWidget()
+        self.update_banner.setObjectName("UpdateBanner")
+        update_row = QHBoxLayout(self.update_banner)
+        update_row.setContentsMargins(8, 0, 8, 0)
+        update_row.setSpacing(8)
+        self.update_banner_label = QLabel()
+        self.update_banner_label.setObjectName("StatusOk")
+        self.update_open_button = QPushButton()
+        self.update_open_button.clicked.connect(self._open_update_download_page)
+        update_row.addWidget(self.update_banner_label)
+        update_row.addWidget(self.update_open_button)
+        self.update_banner.hide()
+        top_layout.addWidget(self.update_banner)
+
         top_layout.addStretch()
 
         self.disk_status = QLabel()
@@ -228,14 +272,12 @@ class MainWindow(QMainWindow):
         )
         self.mods_page = ModsPage(self.mods_tab)
         self.profiles_page = ProfilesPage()
-        self.news_page = NewsPage(NewsTabWidget())
         self.backups_page = BackupsPage()
         self.settings_page = SettingsPage(self._settings, self._project_root)
 
         self.stack.addWidget(self.versions_page)
         self.stack.addWidget(self.mods_page)
         self.stack.addWidget(self.profiles_page)
-        self.stack.addWidget(self.news_page)
         self.stack.addWidget(self.backups_page)
         self.stack.addWidget(self.settings_page)
         main_col.addWidget(self.stack, stretch=1)
@@ -362,9 +404,15 @@ class MainWindow(QMainWindow):
         self.settings_page.language_changed.connect(self._on_language_changed)
         self.settings_page.ui_reset_requested.connect(self._on_ui_reset_requested)
         self.settings_page.steam_login_forgotten.connect(self._on_steam_login_forgotten)
+        self.settings_page.discord_presence_changed.connect(
+            lambda enabled: configure_presence(enabled=enabled)
+        )
 
-        self.news_tab = self.news_page.news_tab
         self._ensure_install_root_configured()
+        if self.startup_cancelled:
+            self.finalize_shutdown(save_ui=False)
+            return
+
         self.retranslate_ui()
         self._restoring_ui = True
         self._seed_persisted_folder_sizes()
@@ -375,6 +423,7 @@ class MainWindow(QMainWindow):
         self._refresh_game_detection()
         self._reload_profiles_ui()
         self._restoring_ui = False
+        self._maybe_check_updates_on_startup()
 
     def _on_language_changed(self, locale: str) -> None:
         set_locale(locale)
@@ -398,8 +447,7 @@ class MainWindow(QMainWindow):
             dialog = InstallRootDialog(self, initial_path=initial)
             dialog.retranslate_ui()
             if dialog.exec() != QDialog.DialogCode.Accepted:
-                if self._app is not None:
-                    self._app.quit()
+                self.startup_cancelled = True
                 return
             chosen = dialog.path()
             if not chosen:
@@ -440,16 +488,87 @@ class MainWindow(QMainWindow):
             tr("main.launching") if self._play_launching else tr("main.play")
         )
 
+        self.community_footer.retranslate_ui()
         self.settings_page.retranslate_ui()
         self.versions_page.retranslate_ui()
         self.backups_page.retranslate_ui()
         self.profiles_page.retranslate_ui()
         self.mods_tab.retranslate_ui()
-        self.news_tab.retranslate_ui()
         self._refresh_game_detection()
         self._update_profile_status()
         self._refresh_disk_info()
         self._tick_download_wait_label()
+        self._refresh_update_banner_text()
+
+    def _refresh_update_banner_text(self) -> None:
+        if not self.update_banner.isVisible() or not self._update_latest_tag:
+            return
+        self.update_banner_label.setText(
+            tr("update.available", version=self._update_latest_tag)
+        )
+        self.update_open_button.setText(tr("update.open_download"))
+
+    def _open_update_download_page(self) -> None:
+        if self._update_html_url:
+            QDesktopServices.openUrl(QUrl(self._update_html_url))
+
+    def _maybe_check_updates_on_startup(self) -> None:
+        if self.startup_cancelled or self._shutting_down:
+            return
+        if not self._settings.check_updates_on_startup():
+            return
+        if self._update_thread is not None and self._update_thread.isRunning():
+            return
+        thread = UpdateCheckThread(self)
+        thread.completed.connect(self._on_update_check_completed)
+        thread.finished.connect(self._clear_update_thread)
+        self._update_thread = thread
+        thread.start()
+
+    def finalize_shutdown(self, *, save_ui: bool = True) -> None:
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        self._shutting_down = True
+        configure_presence(enabled=False)
+        attach_discord_log_bridge(None)
+        if self.downloader.is_running():
+            self.downloader.shutdown(10_000)
+        if self._launch_thread is not None and self._launch_thread.isRunning():
+            self._launch_thread.quit()
+            self._launch_thread.wait(10_000)
+        self.mods_tab.shutdown(30_000)
+        self._stop_update_thread(wait_ms=6_000)
+        if save_ui:
+            self._save_ui_state()
+
+    def _stop_update_thread(self, *, wait_ms: int = 6_000) -> None:
+        thread = self._update_thread
+        if thread is None:
+            return
+        self._update_thread = None
+        if not thread.isRunning():
+            return
+        thread.request_cancel()
+        thread.wait(wait_ms)
+
+    def _clear_update_thread(self) -> None:
+        self._update_thread = None
+
+    def _on_update_check_completed(self, result: object) -> None:
+        if not isinstance(result, UpdateCheckResult):
+            self._append_log(tr("update.check_failed"))
+            return
+        if result.status == "available":
+            self._update_latest_tag = result.tag_name
+            self._update_html_url = result.html_url
+            self._refresh_update_banner_text()
+            self.update_banner.show()
+            return
+        if result.status == "current":
+            self._append_log(tr("update.check_up_to_date"))
+            return
+        self._append_log(tr("update.check_failed"))
 
     def _sync_sidebar_layout(self) -> None:
         hint = QSize(_SIDEBAR_WIDTH - 16, _SIDEBAR_ITEM_HEIGHT)
@@ -593,21 +712,33 @@ class MainWindow(QMainWindow):
         self._restoring_ui = False
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        self._save_ui_state()
+        if self.downloader.is_running():
+            answer = QMessageBox.question(
+                self,
+                tr("main.close_download_title"),
+                tr("main.close_download_question"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        self._shutting_down = True
+        self.finalize_shutdown(save_ui=True)
         super().closeEvent(event)
 
     def moveEvent(self, event) -> None:  # noqa: N802
         super().moveEvent(event)
-        self._save_window_geometry()
+        self._geometry_save_timer.start()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self._save_window_geometry()
+        self._geometry_save_timer.start()
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange and not self._restoring_ui:
-            self._save_window_geometry()
+            self._geometry_save_timer.start()
 
     def _on_nav_changed(self, row: int) -> None:
         if row < 0 or row >= self.sidebar.count():
@@ -617,9 +748,8 @@ class MainWindow(QMainWindow):
             "versions": 0,
             "mods": 1,
             "profiles": 2,
-            "news": 3,
-            "backups": 4,
-            "settings": 5,
+            "backups": 3,
+            "settings": 4,
         }
         if isinstance(key, str) and key in mapping:
             self.stack.setCurrentIndex(mapping[key])
@@ -852,7 +982,7 @@ class MainWindow(QMainWindow):
         else:
             can_launch = target.executable is not None
         self.play_button.setEnabled(not downloading and can_launch and not launching)
-        self.settings_page.set_download_options_enabled(True)
+        self.settings_page.set_download_options_enabled(not downloading)
         self.versions_page.set_interactive(downloading=downloading)
 
     def _selected_render_api(self) -> str:
@@ -927,6 +1057,7 @@ class MainWindow(QMainWindow):
             self._resolve_mod_paths_for_target(target) if sync_mods else None
         )
         self._play_launching = True
+        self._presence_launch_version = target.title
         self.play_button.setText(tr("main.launching"))
         self.play_button.setEnabled(False)
 
@@ -960,6 +1091,9 @@ class MainWindow(QMainWindow):
         self._play_launching = False
         self.play_button.setText(tr("main.play"))
         if not isinstance(result, LaunchFlowResult):
+            self._append_log(
+                "Discord Rich Presence: notify skipped, invalid launch result"
+            )
             self._update_action_buttons()
             return
         for line in result.log_lines:
@@ -978,11 +1112,39 @@ class MainWindow(QMainWindow):
             )
         elif result.user_message:
             QMessageBox.critical(self, tr("app.title"), result.user_message)
-        if isinstance(result, LaunchFlowResult) and not result.game_still_running:
-            self._last_launch_root = None
+
+        presence_enabled = self._settings.discord_rich_presence()
+        launch_version = self._presence_launch_version
+        if not presence_enabled:
+            self._append_log(
+                "Discord Rich Presence: notify skipped, setting disabled"
+            )
+        elif not result.ok:
+            self._append_log("Discord Rich Presence: notify skipped, result.ok=False")
+        elif result.game_still_running:
+            self._append_log(
+                "Discord Rich Presence: notify skipped, game_still_running=True"
+            )
+        elif result.missing_executable:
+            self._append_log(
+                "Discord Rich Presence: notify skipped, missing_executable=True"
+            )
+        elif not launch_version:
+            self._append_log(
+                "Discord Rich Presence: notify skipped, no launch version name"
+            )
+        else:
+            self._append_log(
+                f"Discord Rich Presence: calling notify_game_launched "
+                f"({launch_version!r})"
+            )
+            notify_game_launched(launch_version, enabled=True)
+        self._presence_launch_version = None
         self._update_action_buttons()
 
     def _on_open_version_folder(self, target: LaunchTarget) -> None:
+        if not target.installed:
+            return
         open_in_file_manager(target.root)
 
     def _on_versions_info_clicked(self) -> None:
@@ -1013,6 +1175,10 @@ class MainWindow(QMainWindow):
     def _on_remove_requested(self, target: LaunchTarget) -> None:
         if target.version is None:
             return
+        from core.game_process import is_ready_or_not_running
+
+        if not is_ready_or_not_running():
+            self._last_launch_root = None
         version = target.version
         root = target.root.resolve()
         downloading_root = (
@@ -1291,7 +1457,6 @@ class MainWindow(QMainWindow):
             return
         username, password = credentials
 
-        self._pending_password = password or None if not use_console else None
         self._downloading_root = selected.root
         self._download_integrated_ui = not use_console
         self._clear_download_wait_ui()
@@ -1319,7 +1484,6 @@ class MainWindow(QMainWindow):
         self._update_action_buttons()
 
     def _on_cancel_clicked(self) -> None:
-        self._pending_password = None
         self.downloader.cancel()
 
     def _on_download_progress(self, value: int) -> None:
@@ -1347,11 +1511,6 @@ class MainWindow(QMainWindow):
     def _on_password_required(self) -> None:
         if not self.downloader.is_running():
             return
-        if self._pending_password:
-            if self.downloader.send_stdin_line(self._pending_password):
-                self._pending_password = None
-                return
-            self._pending_password = None
 
         dialog = CredentialsDialog(self)
         dialog.retranslate_ui()
@@ -1387,7 +1546,6 @@ class MainWindow(QMainWindow):
         running = state == DownloadState.RUNNING
         self.cancel_button.setEnabled(running)
         if state in (DownloadState.FINISHED_OK, DownloadState.FINISHED_ERROR):
-            self._pending_password = None
             self.versions_page.auth_status_label.hide()
             self._clear_download_wait_ui()
             self.progress.setRange(0, 100)

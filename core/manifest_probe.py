@@ -4,6 +4,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum, auto
@@ -77,9 +79,35 @@ def normalize_manifest_id(raw: str) -> str | None:
     return text
 
 
+_INVALID_VERSION_CHARS = frozenset('\\/:*?"<>|')
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
+def _is_windows_reserved_name(name: str) -> bool:
+    token = name.split(".", 1)[0].strip().rstrip(". ").upper()
+    return token in _WINDOWS_RESERVED_NAMES
+
+
 def validate_version_name(raw: str) -> str | None:
     text = raw.strip()
     if not text:
+        return None
+    if text in (".", ".."):
+        return None
+    if text.endswith(".") or text.endswith(" "):
+        return None
+    if any(char in _INVALID_VERSION_CHARS for char in text):
+        return None
+    if _is_windows_reserved_name(text):
         return None
     return text
 
@@ -139,6 +167,12 @@ def analyze_manifest_probe_output(
     work_dir: Path,
     manifest_id: str,
 ) -> ManifestCheckResult:
+    if exit_code == -1:
+        return ManifestCheckResult(
+            ok=False,
+            failure_kind=ManifestCheckFailureKind.OUTPUT,
+            message_key="add_version.probe_timeout",
+        )
     for line in lines:
         if _line_indicates_login_failure(line):
             return ManifestCheckResult(
@@ -178,28 +212,45 @@ def analyze_manifest_probe_output(
     )
 
 
+_MANIFEST_PROBE_TIMEOUT_SEC = 180.0
+
+
 def run_manifest_probe_subprocess(
     exe: Path,
     args: list[str],
     *,
     cwd: Path,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[int, list[str]]:
-    lines: list[str] = []
     proc = subprocess.Popen(
         [str(exe), *args],
         cwd=str(cwd),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
-        bufsize=0,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    assert proc.stdout is not None
-    for raw in proc.stdout:
-        text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-        if text:
-            lines.append(text)
-    return proc.wait(), lines
+    deadline = time.monotonic() + _MANIFEST_PROBE_TIMEOUT_SEC
+    while proc.poll() is None:
+        if cancel_event is not None and cancel_event.is_set():
+            proc.kill()
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return -2, []
+        if time.monotonic() >= deadline:
+            proc.kill()
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return -1, []
+        time.sleep(0.25)
+    raw, _ = proc.communicate()
+    text = raw.decode("utf-8", errors="replace")
+    lines = [line.rstrip("\r") for line in text.splitlines() if line.strip()]
+    return proc.returncode if proc.returncode is not None else 0, lines
 
 
 def create_manifest_probe_workdir() -> Path:

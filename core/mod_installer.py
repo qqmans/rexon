@@ -6,6 +6,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from core.i18n import tr
 from core.mod_paks import MODS_DIR_PARTS, is_base_game_pak
 
 _ARCHIVE_SUFFIXES = {".zip", ".7z", ".rar"}
@@ -30,39 +31,36 @@ def _extract_archive(archive: Path, dest: Path) -> str | None:
             with zipfile.ZipFile(archive) as zf:
                 zf.extractall(dest)
         except (OSError, zipfile.BadZipFile) as exc:
-            return f"Не удалось распаковать .zip: {exc}"
+            return tr("mods.install_zip_failed", error=str(exc))
         return None
 
     if suffix == ".7z":
         try:
             import py7zr
         except ImportError:
-            return "Для .7z нужен пакет py7zr."
+            return tr("mods.install_need_py7zr")
         try:
             with py7zr.SevenZipFile(archive, mode="r") as archive_file:
                 archive_file.extractall(path=dest)
         except Exception as exc:
-            return f"Не удалось распаковать .7z: {exc}"
+            return tr("mods.install_7z_failed", error=str(exc))
         return None
 
     if suffix == ".rar":
         try:
             import rarfile
         except ImportError:
-            return "Для .rar нужен пакет rarfile."
+            return tr("mods.install_need_rarfile")
         try:
             with rarfile.RarFile(archive) as rf:
                 rf.extractall(dest)
         except rarfile.RarCannotExec:
-            return (
-                "Для .rar нужен UnRAR (unrar.exe в PATH). "
-                "Перепакуй архив в .zip и попробуй снова."
-            )
+            return tr("mods.install_need_unrar")
         except rarfile.Error as exc:
-            return f"Не удалось распаковать .rar: {exc}"
+            return tr("mods.install_rar_failed", error=str(exc))
         return None
 
-    return f"Неподдерживаемый формат: {archive.suffix}"
+    return tr("mods.install_unsupported_format", suffix=archive.suffix)
 
 
 def _find_companion(root: Path, stem: str, suffix: str) -> Path | None:
@@ -138,7 +136,7 @@ def install_from_file(
 ) -> ModInstallResult:
     archive = path.expanduser().resolve()
     if not archive.is_file():
-        return ModInstallResult(error="Файл не найден.")
+        return ModInstallResult(error=tr("mods.install_file_missing"))
 
     mods_dir = _mods_dir(version_dir)
     overwrite = overwrite_names or frozenset()
@@ -156,14 +154,10 @@ def install_from_file(
                 return ModInstallResult(error=error)
             names = _collect_from_tree(tree_root)
         else:
-            return ModInstallResult(
-                error="Поддерживаются .pak, .zip, .7z и .rar.",
-            )
+            return ModInstallResult(error=tr("mods.install_supported_formats"))
 
         if not any(name.casefold().endswith(".pak") for name in names):
-            return ModInstallResult(
-                error="В архиве нет .pak файлов (только readme и прочее не ставим).",
-            )
+            return ModInstallResult(error=tr("mods.install_no_paks_in_archive"))
 
         conflicts = _conflicts(mods_dir, names, overwrite)
         if conflicts:

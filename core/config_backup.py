@@ -86,7 +86,9 @@ def list_backups() -> list[ConfigBackup]:
 def create_backup() -> ConfigBackup:
     config_dir = ready_or_not_config_dir()
     if not config_dir.is_dir():
-        raise FileNotFoundError(f"Папка конфигов не найдена: {config_dir}")
+        raise FileNotFoundError(
+            tr("config_backup.config_dir_missing", path=config_dir)
+        )
 
     backup_id = _new_backup_id()
     dest = backups_root() / backup_id
@@ -103,9 +105,7 @@ def create_backup() -> ConfigBackup:
 
     if not copied:
         shutil.rmtree(dest)
-        raise FileNotFoundError(
-            "Нет Engine.ini и GameUserSettings.ini в папке конфигов."
-        )
+        raise FileNotFoundError(tr("config_backup.no_ini_files"))
 
     return ConfigBackup(backup_id=backup_id, path=dest, files=tuple(copied))
 
@@ -113,7 +113,9 @@ def create_backup() -> ConfigBackup:
 def restore_backup(backup_id: str) -> list[str]:
     backup_dir = backups_root() / backup_id
     if not backup_dir.is_dir():
-        raise FileNotFoundError(f"Бэкап не найден: {backup_id}")
+        raise FileNotFoundError(
+            tr("config_backup.backup_not_found", backup_id=backup_id)
+        )
 
     config_dir = ready_or_not_config_dir()
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -125,10 +127,12 @@ def restore_backup(backup_id: str) -> list[str]:
             continue
         text = _read_ini_text(source)
         _write_ini_text(config_dir / name, text)
-        logs.append(f"Восстановлен: {name}")
+        logs.append(tr("config_backup.restored_file", name=name))
 
     if not logs:
-        raise FileNotFoundError(f"В бэкапе {backup_id} нет ini-файлов.")
+        raise FileNotFoundError(
+            tr("config_backup.backup_empty", backup_id=backup_id)
+        )
     return logs
 
 

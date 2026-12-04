@@ -2,14 +2,22 @@
 setlocal
 cd /d "%~dp0"
 
-if not exist ".venv\Scripts\activate.bat" (
+set "PY=%~dp0.venv\Scripts\python.exe"
+if not exist "%PY%" (
     echo Missing .venv — create it and install requirements first.
     exit /b 1
 )
 
-call .venv\Scripts\activate.bat
+"%PY%" -c "import PyInstaller, pypresence, py7zr, rarfile, PySide6"
+if errorlevel 1 (
+    echo.
+    echo Missing build dependencies. Run:
+    echo   .venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
+    echo.
+    exit /b 1
+)
 
-pyinstaller Rexon.spec --noconfirm
+"%PY%" -m PyInstaller Rexon.spec --noconfirm
 if errorlevel 1 exit /b 1
 
 set "DIST=dist\Rexon"

@@ -143,6 +143,11 @@ class DepotDownloaderService(QObject):
 
         root = install_root or suggested_install_root()
         target_dir = root / version.name
+        try:
+            target_dir.resolve().relative_to(root.resolve())
+        except ValueError:
+            self.error.emit(tr("downloader.path_outside_root"))
+            return
         if login_id is None or login_id <= 0:
             login_id = 1
         secret = (password or "").strip()
@@ -219,6 +224,16 @@ class DepotDownloaderService(QObject):
         if self._worker is not None:
             self._worker.kill_process()
         self.log_line.emit(tr("downloader.cancelled"))
+
+    def shutdown(self, timeout_ms: int = 5000) -> None:
+        worker = self._worker
+        if worker is None:
+            return
+        if self.is_running() or worker.isRunning():
+            self.cancel()
+            worker.wait(timeout_ms)
+        if self._worker is worker:
+            self._worker = None
 
     def _stop_output_watchdog(self) -> None:
         if self._output_watchdog is not None:

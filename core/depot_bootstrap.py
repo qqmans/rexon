@@ -25,6 +25,12 @@ DEPOT_EXE_NAME = "DepotDownloader.exe"
 DEPOT_LICENSE_NAME = "LICENSE"
 
 ProgressCallback = Callable[[int, int | None], None]
+CancelCheck = Callable[[], bool]
+
+
+def _raise_if_cancelled(cancel: CancelCheck | None) -> None:
+    if cancel is not None and cancel():
+        raise DepotBootstrapError("depot_bootstrap.cancelled")
 
 
 @dataclass(slots=True)
@@ -100,7 +106,12 @@ def install_from_verified_zip(
     return exe
 
 
-def _download_zip(url: str, dest: Path, on_progress: ProgressCallback | None) -> None:
+def _download_zip(
+    url: str,
+    dest: Path,
+    on_progress: ProgressCallback | None,
+    cancel: CancelCheck | None = None,
+) -> None:
     try:
         request = urllib.request.Request(
             url,
@@ -114,6 +125,7 @@ def _download_zip(url: str, dest: Path, on_progress: ProgressCallback | None) ->
                 on_progress(0, total)
             with dest.open("wb") as handle:
                 while True:
+                    _raise_if_cancelled(cancel)
                     chunk = response.read(256 * 1024)
                     if not chunk:
                         break
@@ -121,6 +133,9 @@ def _download_zip(url: str, dest: Path, on_progress: ProgressCallback | None) ->
                     done += len(chunk)
                     if on_progress is not None:
                         on_progress(done, total)
+                    _raise_if_cancelled(cancel)
+    except DepotBootstrapError:
+        raise
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise DepotBootstrapError(
             "depot_bootstrap.network",
@@ -132,6 +147,7 @@ def ensure_depotdownloader(
     *,
     force: bool = False,
     on_progress: ProgressCallback | None = None,
+    cancel: CancelCheck | None = None,
 ) -> Path:
     exe = depot_downloader_exe()
     if exe.is_file() and not force:
@@ -146,7 +162,8 @@ def ensure_depotdownloader(
     os.close(tmp_fd)
     tmp = Path(tmp_name)
     try:
-        _download_zip(DEPOT_ZIP_URL, tmp, on_progress)
+        _download_zip(DEPOT_ZIP_URL, tmp, on_progress, cancel)
+        _raise_if_cancelled(cancel)
         return install_from_verified_zip(tmp)
     except DepotBootstrapError:
         raise

@@ -23,7 +23,6 @@ from core.depot_bootstrap import depot_install_dir
 from core.i18n import LOCALE_EN, LOCALE_RU, tr
 from core.install_paths import suggested_install_root
 from core.settings import AppSettings
-from ui.widgets.community_footer import CommunityFooter
 
 
 def _field_group(caption: QLabel, field: QWidget) -> QWidget:
@@ -90,6 +89,7 @@ def _steam_status_row(status: QLabel, button: QPushButton) -> QWidget:
 class SettingsPage(QWidget):
     install_root_saved = Signal()
     show_hidden_versions_changed = Signal()
+    discord_presence_changed = Signal(bool)
     steam_refresh_requested = Signal()
     language_changed = Signal(str)
     ui_reset_requested = Signal()
@@ -207,6 +207,14 @@ class SettingsPage(QWidget):
         self.console_window_checkbox.toggled.connect(self._on_console_window)
         content_layout.addWidget(self.console_window_checkbox)
 
+        self.discord_presence_checkbox = QCheckBox()
+        self.discord_presence_checkbox.toggled.connect(self._on_discord_presence)
+        content_layout.addWidget(self.discord_presence_checkbox)
+
+        self.check_updates_checkbox = QCheckBox()
+        self.check_updates_checkbox.toggled.connect(self._on_check_updates_startup)
+        content_layout.addWidget(self.check_updates_checkbox)
+
         save_row = QHBoxLayout()
         self.save_button = QPushButton()
         self.save_button.setObjectName("PrimaryButton")
@@ -223,8 +231,6 @@ class SettingsPage(QWidget):
         self.reset_ui_button.clicked.connect(self._on_reset_ui)
         content_layout.addWidget(self.reset_ui_button)
 
-        self.community_footer = CommunityFooter()
-        content_layout.addWidget(self.community_footer)
         content_layout.addStretch()
 
         scroll.setWidget(content)
@@ -256,11 +262,11 @@ class SettingsPage(QWidget):
         self.depot_redownload_button.setText(tr("settings.depot_redownload"))
         self.mobile_guard_checkbox.setText(tr("settings.mobile_guard"))
         self.console_window_checkbox.setText(tr("settings.console_window"))
+        self.discord_presence_checkbox.setText(tr("settings.discord_presence"))
+        self.check_updates_checkbox.setText(tr("settings.check_updates_startup"))
         self.save_button.setText(tr("settings.save"))
         self.forget_steam_button.setText(tr("settings.forget_steam"))
         self.reset_ui_button.setText(tr("settings.reset_ui"))
-        self.community_footer.retranslate_ui()
-
     def reload_from_settings(self) -> None:
         self._loading = True
         self.username_edit.setText(self._settings.steam_username())
@@ -271,6 +277,8 @@ class SettingsPage(QWidget):
             self.language_combo.setCurrentIndex(lang_index)
         self.mobile_guard_checkbox.setChecked(self._settings.mobile_steam_guard())
         self.console_window_checkbox.setChecked(self._settings.download_console_window())
+        self.discord_presence_checkbox.setChecked(self._settings.discord_rich_presence())
+        self.check_updates_checkbox.setChecked(self._settings.check_updates_on_startup())
         self.show_hidden_checkbox.setChecked(self._settings.show_hidden_versions())
         self._refresh_depot_path()
         self._loading = False
@@ -348,6 +356,17 @@ class SettingsPage(QWidget):
         if self._loading:
             return
         self._settings.set_download_console_window(checked)
+
+    def _on_discord_presence(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self._settings.set_discord_rich_presence(checked)
+        self.discord_presence_changed.emit(checked)
+
+    def _on_check_updates_startup(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self._settings.set_check_updates_on_startup(checked)
 
     def _on_show_hidden_versions(self, checked: bool) -> None:
         if self._loading:

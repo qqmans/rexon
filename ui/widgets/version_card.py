@@ -157,7 +157,7 @@ class VersionCard(QFrame):
             self.download_button.hide()
             self.remove_button.hide()
             self.restore_button.hide()
-            self.open_button.setVisible(target.root.is_dir())
+            self.open_button.setVisible(target.installed and target.root.is_dir())
             if not target.installed:
                 self.size_label.setText("")
             return

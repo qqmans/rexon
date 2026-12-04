@@ -7,6 +7,7 @@ from PySide6.QtGui import QIcon
 from core.paths import asset_path
 
 DISCORD_INVITE_URL = "https://discord.gg/JX9r46VEEq"
+GITHUB_REPO_URL = "https://github.com/qqmans/rexon"
 
 _APP_ICON_CANDIDATES = (
     "rexon_logo.ico",
@@ -46,4 +47,9 @@ def app_window_icon() -> QIcon:
 
 def discord_icon_path() -> Path | None:
     path = asset_path("discord_blurple_512.png")
+    return path if path.is_file() else None
+
+
+def github_icon_path() -> Path | None:
+    path = asset_path("github_mark_512.png")
     return path if path.is_file() else None
