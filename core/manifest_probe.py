@@ -213,6 +213,34 @@ def analyze_manifest_probe_output(
 
 
 _MANIFEST_PROBE_TIMEOUT_SEC = 180.0
+_POST_KILL_WAIT_SEC = 5.0
+
+
+def _kill_probe_process(proc: subprocess.Popen[bytes]) -> None:
+    proc.kill()
+    try:
+        proc.communicate(timeout=_POST_KILL_WAIT_SEC)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _start_probe_stdout_reader(
+    proc: subprocess.Popen[bytes],
+) -> tuple[list[str], threading.Thread]:
+    lines: list[str] = []
+
+    def _reader() -> None:
+        stream = proc.stdout
+        if stream is None:
+            return
+        for raw in iter(stream.readline, b""):
+            line = raw.decode("utf-8", errors="replace").rstrip("\r")
+            if line.strip():
+                lines.append(line)
+
+    thread = threading.Thread(target=_reader, name="manifest-probe-stdout", daemon=True)
+    thread.start()
+    return lines, thread
 
 
 def run_manifest_probe_subprocess(
@@ -230,27 +258,21 @@ def run_manifest_probe_subprocess(
         stdin=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+    lines, reader = _start_probe_stdout_reader(proc)
     deadline = time.monotonic() + _MANIFEST_PROBE_TIMEOUT_SEC
     while proc.poll() is None:
         if cancel_event is not None and cancel_event.is_set():
-            proc.kill()
-            try:
-                proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
+            _kill_probe_process(proc)
+            reader.join(timeout=_POST_KILL_WAIT_SEC)
             return -2, []
         if time.monotonic() >= deadline:
-            proc.kill()
-            try:
-                proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
+            _kill_probe_process(proc)
+            reader.join(timeout=_POST_KILL_WAIT_SEC)
             return -1, []
         time.sleep(0.25)
-    raw, _ = proc.communicate()
-    text = raw.decode("utf-8", errors="replace")
-    lines = [line.rstrip("\r") for line in text.splitlines() if line.strip()]
-    return proc.returncode if proc.returncode is not None else 0, lines
+    reader.join(timeout=_POST_KILL_WAIT_SEC)
+    code = proc.returncode if proc.returncode is not None else 0
+    return code, lines
 
 
 def create_manifest_probe_workdir() -> Path:

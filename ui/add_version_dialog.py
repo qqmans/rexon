@@ -32,7 +32,7 @@ from core.manifest_probe import (
 from ui.depot_bootstrap_dialog import ensure_depot_downloader_ui
 from ui.workers.manifest_probe_worker import ManifestProbeThread
 
-_PROBE_THREAD_WAIT_MS = 5_000
+_PROBE_THREAD_WAIT_MS = 8_000
 
 
 class AddVersionDialog(QDialog):
