@@ -22,12 +22,12 @@ VSVersionInfo(
                         StringStruct(
                             "FileDescription", "Rexon - Ready or Not launcher"
                         ),
-                        StringStruct("FileVersion", "1.1.0.0"),
+                        StringStruct("FileVersion", "1.2.0.0"),
                         StringStruct("InternalName", "Rexon"),
                         StringStruct("LegalCopyright", "MIT License"),
                         StringStruct("OriginalFilename", "Rexon.exe"),
                         StringStruct("ProductName", "Rexon"),
-                        StringStruct("ProductVersion", "1.1.0.0"),
+                        StringStruct("ProductVersion", "1.2.0.0"),
                     ],
                 ),
             ]
